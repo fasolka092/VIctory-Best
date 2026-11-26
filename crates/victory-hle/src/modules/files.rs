@@ -23,6 +23,9 @@ use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 
 use crate::{HleExport, HleModule, hle_export};
 
+mod readonly;
+pub use readonly::protect;
+
 /// The host's own function: what the import would have been bound to.
 macro_rules! host {
     ($dll:literal, $name:literal: $ty:ty) => {{
@@ -191,7 +194,63 @@ impl Wide {
     fn ptr(&self) -> *const u16 {
         self.1.as_ref().map_or(self.0, |p| p.as_ptr())
     }
+
+    /// The host path this names (without its NUL); empty for none.
+    fn host(&self) -> Vec<u16> {
+        match &self.1 {
+            Some(p) => p.iter().copied().take_while(|&c| c != 0).collect(),
+            None if self.0.is_null() => Vec::new(),
+            // SAFETY: the title passes a NUL-terminated path.
+            None => unsafe {
+                let len = (0..).take_while(|&i| *self.0.add(i) != 0).count();
+                std::slice::from_raw_parts(self.0, len).to_vec()
+            },
+        }
+    }
+
+    /// Whether the host path lies in the read-only package.
+    fn protected(&self) -> bool {
+        readonly::protected(&self.host())
+    }
 }
+
+/// A title's narrow path as the host path it names, wide: the rewritten
+/// one on a virtual drive, else the path itself in the ANSI code page.
+fn narrow_host(path: *const c_char) -> Vec<u16> {
+    if let Some(p) = narrow(path) {
+        return p.into_iter().take_while(|&c| c != 0).collect();
+    }
+    if path.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the title passes a NUL-terminated path.
+    let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return Vec::new();
+    };
+    // SAFETY: sizing call, then a call with room for `n` units.
+    unsafe {
+        let n = MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0);
+        let mut wide = vec![0u16; usize::try_from(n).unwrap_or(0)];
+        MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), n);
+        wide
+    }
+}
+
+/// A NUL-terminated wide string as a vector (without the NUL).
+fn wide_str(p: *const u16) -> Vec<u16> {
+    if p.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the title passes a NUL-terminated string.
+    unsafe {
+        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        std::slice::from_raw_parts(p, len).to_vec()
+    }
+}
+
+/// `INVALID_HANDLE_VALUE`.
+const INVALID: Handle = -1isize as Handle;
 
 fn wide(path: *const u16) -> Wide {
     if path.is_null() {
@@ -270,6 +329,10 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
+    if p.protected() && readonly::opens_for_writing(&p.host(), access, disposition, flags) {
+        readonly::refuse("CreateFileW", &p.host());
+        return INVALID;
+    }
     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
@@ -290,6 +353,11 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
+    let h = narrow_host(path);
+    if readonly::protected(&h) && readonly::opens_for_writing(&h, access, disposition, flags) {
+        readonly::refuse("CreateFileA", &h);
+        return INVALID;
+    }
     match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
@@ -325,6 +393,17 @@ pub extern "system" fn CreateFile2(
     params: *const c_void,
 ) -> Handle {
     let p = wide(path);
+    // CREATEFILE2_EXTENDED_PARAMETERS: size, attributes, flags, ...
+    let flags = if params.is_null() {
+        0
+    } else {
+        // SAFETY: the title passes the structure or null.
+        unsafe { params.cast::<u32>().add(2).read_unaligned() }
+    };
+    if p.protected() && readonly::opens_for_writing(&p.host(), access, disposition, flags) {
+        readonly::refuse("CreateFile2", &p.host());
+        return INVALID;
+    }
     host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
         access,
@@ -335,6 +414,11 @@ pub extern "system" fn CreateFile2(
 }
 
 pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
+    let h = narrow_host(path);
+    if readonly::protected(&h) {
+        readonly::refuse("DeleteFileA", &h);
+        return 0;
+    }
     match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "DeleteFileW": extern "system" fn(*const u16) -> i32)(p.as_ptr())
@@ -347,16 +431,28 @@ pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
 
 pub extern "system" fn DeleteFileW(path: *const u16) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse("DeleteFileW", &p.host());
+        return 0;
+    }
     host!("kernel32.dll", "DeleteFileW": extern "system" fn(*const u16) -> i32)(p.ptr())
 }
 
 pub extern "system" fn RemoveDirectoryW(path: *const u16) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse("RemoveDirectoryW", &p.host());
+        return 0;
+    }
     host!("kernel32.dll", "RemoveDirectoryW": extern "system" fn(*const u16) -> i32)(p.ptr())
 }
 
 pub extern "system" fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse("SetFileAttributesW", &p.host());
+        return 0;
+    }
     host!("kernel32.dll", "SetFileAttributesW": extern "system" fn(*const u16, u32) -> i32)(
         p.ptr(),
         attributes,
@@ -380,6 +476,10 @@ pub extern "system" fn GetFileAttributesA(path: *const c_char) -> u32 {
 
 pub extern "system" fn CreateDirectoryW(path: *const u16, security: *const c_void) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse("CreateDirectoryW", &p.host());
+        return 0;
+    }
     host!("kernel32.dll", "CreateDirectoryW": extern "system" fn(*const u16, *const c_void) -> i32)(
         p.ptr(),
         security,
@@ -474,10 +574,55 @@ pub extern "system" fn FindFirstFileExW(
 
 pub extern "system" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32 {
     let (from, to) = (wide(from), wide(to));
+    if let Some(p) = [&from, &to].into_iter().find(|p| p.protected()) {
+        readonly::refuse("MoveFileExW", &p.host());
+        return 0;
+    }
     host!("kernel32.dll", "MoveFileExW": extern "system" fn(*const u16, *const u16, u32) -> i32)(
         from.ptr(),
         to.ptr(),
         flags,
+    )
+}
+
+pub extern "system" fn MoveFileW(from: *const u16, to: *const u16) -> i32 {
+    let (from, to) = (wide(from), wide(to));
+    if let Some(p) = [&from, &to].into_iter().find(|p| p.protected()) {
+        readonly::refuse("MoveFileW", &p.host());
+        return 0;
+    }
+    host!("kernel32.dll", "MoveFileW": extern "system" fn(*const u16, *const u16) -> i32)(
+        from.ptr(),
+        to.ptr(),
+    )
+}
+
+/// A copy out of the package is a read; onto it, a write.
+pub extern "system" fn CopyFileW(from: *const u16, to: *const u16, fail_if_exists: i32) -> i32 {
+    let (from, to) = (wide(from), wide(to));
+    if to.protected() {
+        readonly::refuse("CopyFileW", &to.host());
+        return 0;
+    }
+    host!("kernel32.dll", "CopyFileW": extern "system" fn(*const u16, *const u16, i32) -> i32)(
+        from.ptr(),
+        to.ptr(),
+        fail_if_exists,
+    )
+}
+
+/// See [`CopyFileW`]; returns an HRESULT.
+pub extern "system" fn CopyFile2(from: *const u16, to: *const u16, params: *const c_void) -> i32 {
+    let (from, to) = (wide(from), wide(to));
+    if to.protected() {
+        readonly::refuse("CopyFile2", &to.host());
+        // HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED).
+        return 0x8007_0005u32 as i32;
+    }
+    host!("kernel32.dll", "CopyFile2": extern "system" fn(*const u16, *const u16, *const c_void) -> i32)(
+        from.ptr(),
+        to.ptr(),
+        params,
     )
 }
 
@@ -500,11 +645,23 @@ pub extern "system" fn SetCurrentDirectoryA(path: *const c_char) -> i32 {
 
 pub extern "C" fn _wfopen(path: *const u16, mode: *const u16) -> File {
     let p = wide(path);
+    if p.protected() && readonly::mode_writes(&wide_str(mode)) {
+        readonly::refuse_crt("_wfopen", &p.host());
+        return std::ptr::null_mut();
+    }
     host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(p.ptr(), mode)
 }
 
 pub extern "C" fn _wfopen_s(out: *mut File, path: *const u16, mode: *const u16) -> i32 {
     let p = wide(path);
+    if p.protected() && readonly::mode_writes(&wide_str(mode)) {
+        readonly::refuse_crt("_wfopen_s", &p.host());
+        if !out.is_null() {
+            // SAFETY: the title's out pointer.
+            unsafe { *out = std::ptr::null_mut() };
+        }
+        return 13;
+    }
     host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
         out,
         p.ptr(),
@@ -514,6 +671,10 @@ pub extern "C" fn _wfopen_s(out: *mut File, path: *const u16, mode: *const u16) 
 
 pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> File {
     let p = wide(path);
+    if p.protected() && readonly::mode_writes(&wide_str(mode)) {
+        readonly::refuse_crt("_wfsopen", &p.host());
+        return std::ptr::null_mut();
+    }
     host!("ucrtbase.dll", "_wfsopen": extern "C" fn(*const u16, *const u16, i32) -> File)(
         p.ptr(),
         mode,
@@ -577,6 +738,11 @@ pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File
 }
 
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
+    let h = narrow_host(path);
+    if readonly::protected(&h) && readonly::mode_writes(&widen(mode)) {
+        readonly::refuse_crt("fopen", &h);
+        return std::ptr::null_mut();
+    }
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
             p.as_ptr(),
@@ -591,6 +757,15 @@ pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
 }
 
 pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_char) -> i32 {
+    let h = narrow_host(path);
+    if readonly::protected(&h) && readonly::mode_writes(&widen(mode)) {
+        readonly::refuse_crt("fopen_s", &h);
+        if !out.is_null() {
+            // SAFETY: the title's out pointer.
+            unsafe { *out = std::ptr::null_mut() };
+        }
+        return 13;
+    }
     match narrow(path) {
         Some(p) => {
             host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
@@ -610,6 +785,11 @@ pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_ch
 /// `_open(path, flags[, mode])` is variadic; on x64 the optional integer
 /// travels in the same register either way, so it is passed on as is.
 pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
+    let h = narrow_host(path);
+    if readonly::protected(&h) && readonly::open_flags_write(flags) {
+        readonly::refuse_crt("_open", &h);
+        return -1;
+    }
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
             p.as_ptr(),
@@ -625,6 +805,10 @@ pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
 /// See [`_open`]; used by libHttpClient.
 pub extern "C" fn _wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
     let p = wide(path);
+    if p.protected() && readonly::open_flags_write(flags) {
+        readonly::refuse_crt("_wopen", &p.host());
+        return -1;
+    }
     host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
         p.ptr(),
         flags,
@@ -654,6 +838,11 @@ pub extern "C" fn _stat64i32(path: *const c_char, stat: *mut c_void) -> i32 {
 }
 
 pub extern "C" fn remove(path: *const c_char) -> i32 {
+    let h = narrow_host(path);
+    if readonly::protected(&h) {
+        readonly::refuse_crt("remove", &h);
+        return -1;
+    }
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wremove": extern "C" fn(*const u16) -> i32)(p.as_ptr()),
         None => host!("ucrtbase.dll", "remove": extern "C" fn(*const c_char) -> i32)(path),
@@ -662,11 +851,19 @@ pub extern "C" fn remove(path: *const c_char) -> i32 {
 
 pub extern "C" fn _wchmod(path: *const u16, mode: i32) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse_crt("_wchmod", &p.host());
+        return -1;
+    }
     host!("ucrtbase.dll", "_wchmod": extern "C" fn(*const u16, i32) -> i32)(p.ptr(), mode)
 }
 
 pub extern "C" fn _wutime64(path: *const u16, times: *mut c_void) -> i32 {
     let p = wide(path);
+    if p.protected() {
+        readonly::refuse_crt("_wutime64", &p.host());
+        return -1;
+    }
     host!("ucrtbase.dll", "_wutime64": extern "C" fn(*const u16, *mut c_void) -> i32)(
         p.ptr(),
         times,
@@ -681,6 +878,10 @@ const FIOPEN_WIDE: &str = "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z";
 /// `_Fiopen(const wchar_t* path, ios_base::openmode, int protection)`.
 extern "C" fn fiopen_wide(path: *const u16, mode: i32, protection: i32) -> File {
     let p = wide(path);
+    if p.protected() && readonly::openmode_writes(mode) {
+        readonly::refuse_crt("_Fiopen", &p.host());
+        return std::ptr::null_mut();
+    }
     host!("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z": extern "C" fn(*const u16, i32, i32) -> File)(
         p.ptr(),
         mode,
@@ -690,6 +891,11 @@ extern "C" fn fiopen_wide(path: *const u16, mode: i32, protection: i32) -> File 
 
 /// `_Fiopen(const char* path, ios_base::openmode, int protection)`.
 extern "C" fn fiopen(path: *const c_char, mode: i32, protection: i32) -> File {
+    let h = narrow_host(path);
+    if readonly::protected(&h) && readonly::openmode_writes(mode) {
+        readonly::refuse_crt("_Fiopen", &h);
+        return std::ptr::null_mut();
+    }
     match narrow(path) {
         Some(p) => {
             host!("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z": extern "C" fn(*const u16, i32, i32) -> File)(
@@ -739,6 +945,9 @@ pub(crate) fn module() -> HleModule {
             hle_export!(FindFirstFileW),
             hle_export!(FindFirstFileExW),
             hle_export!(MoveFileExW),
+            hle_export!(MoveFileW),
+            hle_export!(CopyFileW),
+            hle_export!(CopyFile2),
             hle_export!(SetCurrentDirectoryA),
             hle_export!(_wfopen),
             hle_export!(_wfopen_s),
@@ -898,6 +1107,132 @@ mod tests {
         host!("ucrtbase.dll", "fclose": extern "C" fn(File) -> i32)(f);
         assert_ne!(DeleteFileW(w(&format!("{deep}/f.txt")).as_ptr()), 0);
         assert_ne!(RemoveDirectoryW(w(&deep).as_ptr()), 0);
+    }
+
+    /// The package folder is read-only (`protect`): reads work, and every
+    /// kind of write is refused with `ERROR_ACCESS_DENIED`, through the
+    /// drive and by the host path, with the folder left as it was. A copy
+    /// out of it works; outside it, writes work.
+    #[test]
+    fn the_read_only_package_refuses_writes() {
+        use windows_sys::Win32::Foundation::GetLastError;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const DELETE: u32 = 0x1_0000;
+        const OPEN_EXISTING: u32 = 3;
+        const OPEN_ALWAYS: u32 = 4;
+        const CREATE_ALWAYS: u32 = 2;
+        let package = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(package.path().join("a.bin"), b"x").unwrap();
+        let letter = mount(package.path()).unwrap();
+        protect(package.path());
+        let close = host!("kernel32.dll", "CloseHandle": extern "system" fn(Handle) -> i32);
+        let fclose = host!("ucrtbase.dll", "fclose": extern "C" fn(File) -> i32);
+        let null = std::ptr::null_mut();
+        let on_drive = |name: &str| w(&format!(r"{letter}:\{name}"));
+        let on_host = |name: &str| w(&package.path().join(name).to_string_lossy());
+        let out = |name: &str| w(&elsewhere.path().join(name).to_string_lossy());
+        let open = |path: &[u16], access: u32, disposition: u32| {
+            CreateFileW(path.as_ptr(), access, 1, null, disposition, 0, null)
+        };
+        let refused = |what: &str, ok: bool| {
+            assert!(ok, "{what} was not refused");
+            // SAFETY: the thread's last error.
+            assert_eq!(unsafe { GetLastError() }, 5, "{what}");
+        };
+
+        let h = open(&on_drive("a.bin"), GENERIC_READ, OPEN_EXISTING);
+        assert_ne!(h, INVALID, "a read is allowed");
+        close(h);
+        for (what, path, access, disposition) in [
+            (
+                "write by the drive",
+                on_drive("a.bin"),
+                GENERIC_WRITE,
+                OPEN_EXISTING,
+            ),
+            (
+                "write by the host path",
+                on_host("a.bin"),
+                GENERIC_WRITE,
+                OPEN_EXISTING,
+            ),
+            ("delete access", on_drive("a.bin"), DELETE, OPEN_EXISTING),
+            ("create", on_drive("new.bin"), GENERIC_WRITE, CREATE_ALWAYS),
+            (
+                "a read that would create",
+                on_drive("new2.bin"),
+                GENERIC_READ,
+                OPEN_ALWAYS,
+            ),
+        ] {
+            refused(what, open(&path, access, disposition) == INVALID);
+        }
+        let h = open(&on_drive("a.bin"), GENERIC_READ, OPEN_ALWAYS);
+        assert_ne!(h, INVALID, "OPEN_ALWAYS of a file that exists, reading");
+        close(h);
+        let p2 = CreateFile2(
+            on_drive("b.bin").as_ptr(),
+            GENERIC_WRITE,
+            0,
+            CREATE_ALWAYS,
+            null,
+        );
+        refused("CreateFile2", p2 == INVALID);
+        refused("DeleteFileW", DeleteFileW(on_drive("a.bin").as_ptr()) == 0);
+        refused(
+            "CreateDirectoryW",
+            CreateDirectoryW(on_drive("sub").as_ptr(), null) == 0,
+        );
+        refused(
+            "SetFileAttributesW",
+            SetFileAttributesW(on_drive("a.bin").as_ptr(), 1) == 0,
+        );
+        refused(
+            "MoveFileExW out",
+            MoveFileExW(on_drive("a.bin").as_ptr(), out("moved.bin").as_ptr(), 0) == 0,
+        );
+        refused(
+            "MoveFileW in",
+            MoveFileW(out("x.bin").as_ptr(), on_drive("in.bin").as_ptr()) == 0,
+        );
+        assert_ne!(
+            CopyFileW(on_drive("a.bin").as_ptr(), out("copy.bin").as_ptr(), 0),
+            0,
+            "a copy out is a read"
+        );
+        refused(
+            "CopyFileW in",
+            CopyFileW(out("copy.bin").as_ptr(), on_drive("c.bin").as_ptr(), 0) == 0,
+        );
+        refused(
+            "_wfopen wb",
+            _wfopen(on_drive("a.bin").as_ptr(), w("wb").as_ptr()).is_null(),
+        );
+        refused(
+            "_wfopen r+",
+            _wfopen(on_host("a.bin").as_ptr(), w("r+b").as_ptr()).is_null(),
+        );
+        let narrow = format!("{}\0", package.path().join("a.bin").to_string_lossy());
+        refused(
+            "fopen ab",
+            fopen(narrow.as_ptr().cast(), c"ab".as_ptr()).is_null(),
+        );
+        refused("remove", remove(narrow.as_ptr().cast()) == -1);
+        let f = _wfopen(on_drive("a.bin").as_ptr(), w("rb").as_ptr());
+        assert!(!f.is_null(), "a read is allowed");
+        fclose(f);
+        // Outside the package, writes work.
+        let h = open(&out("free.bin"), GENERIC_WRITE, CREATE_ALWAYS);
+        assert_ne!(h, INVALID);
+        close(h);
+        let names: Vec<_> = std::fs::read_dir(package.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.bin"], "the package is as it was");
+        assert_eq!(std::fs::read(package.path().join("a.bin")).unwrap(), b"x");
     }
 
     #[test]
