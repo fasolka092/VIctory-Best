@@ -910,6 +910,8 @@ fn create() -> windows::core::Result<Host> {
             let adapter = warp_adapter()?;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             tracing::info!("host device on the software adapter (WARP)");
+        } else if let Some(adapter) = hardware_adapter() {
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
         } else {
             D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             // Whether a GPU hang ends the run or freezes the PC (#1054).
@@ -1016,6 +1018,45 @@ impl Host {
 
 /// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).
 /// Reject it before creating a device in diagnostics' software-only mode.
+/// The graphics card to run on: the high-performance one first (a machine
+/// with an integrated GPU beside a discrete one lists either first, and the
+/// order can change between runs), not flagged software and with video
+/// memory of its own; `VICTORY_ADAPTER=<n>` picks the n-th of that order.
+/// `None`: the system's default adapter.
+fn hardware_adapter() -> Option<IDXGIAdapter1> {
+    let wanted = std::env::var("VICTORY_ADAPTER")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    // SAFETY: plain DXGI adapter enumeration.
+    unsafe {
+        let factory: IDXGIFactory6 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        for index in 0.. {
+            let adapter: IDXGIAdapter1 = factory
+                .EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+                .ok()?;
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
+            let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+            let name = String::from_utf16_lossy(&desc.Description);
+            let name = name.trim_end_matches('\0');
+            let pick = match wanted {
+                Some(n) => n == index,
+                None => !software && desc.DedicatedVideoMemory > 0,
+            };
+            if pick {
+                tracing::info!(
+                    adapter = name,
+                    video_memory_mb = desc.DedicatedVideoMemory >> 20,
+                    "host graphics card"
+                );
+                return Some(adapter);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     // SAFETY: plain DXGI adapter queries.
     unsafe {
@@ -1190,6 +1231,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_runtime_runs_on_a_card_with_video_memory_of_its_own() {
+        let Some(adapter) = hardware_adapter() else {
+            eprintln!("no hardware adapter; skipped");
+            return;
+        };
+        // SAFETY: a plain DXGI query.
+        let desc = unsafe { adapter.GetDesc1() }.expect("adapter description");
+        let name = String::from_utf16_lossy(&desc.Description);
+        eprintln!("host graphics card: {}", name.trim_end_matches('\0'));
+        assert_eq!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32, 0);
+        assert!(desc.DedicatedVideoMemory > 0);
+    }
 
     #[test]
     fn warp_adapter_accepts_only_software() {
