@@ -912,6 +912,7 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!("host device on the software adapter (WARP)");
         } else if let Some(adapter) = hardware_adapter() {
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            crate::tdr::log();
         } else {
             D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             // Whether a GPU hang ends the run or freezes the PC (#1054).
@@ -1016,8 +1017,6 @@ impl Host {
     }
 }
 
-/// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).
-/// Reject it before creating a device in diagnostics' software-only mode.
 /// The graphics card to run on: the high-performance one first (a machine
 /// with an integrated GPU beside a discrete one lists either first, and the
 /// order can change between runs), not flagged software and with video
@@ -1057,6 +1056,8 @@ fn hardware_adapter() -> Option<IDXGIAdapter1> {
     None
 }
 
+/// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).
+/// Reject it before creating a device in diagnostics' software-only mode.
 pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     // SAFETY: plain DXGI adapter queries.
     unsafe {
