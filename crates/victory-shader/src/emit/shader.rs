@@ -105,6 +105,11 @@ pub(crate) mod flags {
     /// ForceEarlyDepthStencil: HLSL's `[earlydepthstencil]` (no `SFI0` bit).
     pub const EARLY_DEPTH_STENCIL: u64 = 1 << 3;
     pub const RAW_BUFFERS: u64 = 1 << 4;
+    /// LowPrecisionPresent: 16-bit types in the code.
+    pub const LOW_PRECISION: u64 = 1 << 5;
+    /// UseNativeLowPrecision: they are native 16-bit types (`SFI0`
+    /// Native16BitOps), as with DXC's `-enable-16bit-types`.
+    pub const NATIVE_LOW_PRECISION: u64 = 1 << 23;
     pub const DOUBLES: u64 = 1 << 2;
     pub const STENCIL_REF: u64 = 1 << 11;
     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
@@ -912,6 +917,9 @@ impl Shader {
         }
         if self.flags & flags::INT64 != 0 {
             features |= 0x8000;
+        }
+        if self.flags & flags::NATIVE_LOW_PRECISION != 0 {
+            features |= 0x4_0000;
         }
         if self.flags & flags::BARYCENTRICS != 0 {
             features |= 0x2_0000;

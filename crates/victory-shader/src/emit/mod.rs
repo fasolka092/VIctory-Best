@@ -397,6 +397,18 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
     parsed.map_or(bitcode::opt::DEFAULT, |n| n & bitcode::opt::ALL)
 }
 
+/// Whether a console 16-bit buffer store (`buffer_store_short`) at an even
+/// byte is one native 16-bit raw store (Shader Model 6.2's 16-bit types)
+/// instead of two atomic operations on its dword (`VICTORY_NATIVE_16BIT_STORES=0`:
+/// the atomics always, as before). The structure builder's costliest stage
+/// (`caa78b8ca62bc3d6`, XboxBvhBuilder) made 111 atomic operations of its 24
+/// such stores and took 80 ms of the card a frame in its first minutes in a
+/// place (RTX 5070 Ti, 2026-11-27).
+pub fn native_16bit_stores() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_16BIT_STORES").is_none_or(|v| v != "0"))
+}
+
 /// `VICTORY_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
 /// unreadable or 0. Pure, for testing.
 fn parse_loop_limit(value: Option<&str>) -> u32 {

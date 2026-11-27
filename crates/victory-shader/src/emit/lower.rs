@@ -12407,6 +12407,30 @@ impl<'a> Lower<'a> {
             let (and, or) = (self.s.m.i32(1), self.s.m.i32(2));
             let i32t = self.s.t.i32;
             let at = self.begin_guarded(guard);
+            // A 16-bit value at an even byte: one native 16-bit store, which
+            // writes only its two bytes ([`super::native_16bit_stores`]); at
+            // an odd byte the atomics below.
+            let native = if bits == 16 && super::native_16bit_stores() {
+                let one = self.s.m.i32(1);
+                let odd = self.s.m.bin(self.cur, Bin::And, byte, one);
+                let even = self.s.m.cmp(self.cur, pred::EQ, odd, zero);
+                let not_even = self.s.m.cmp(self.cur, pred::NE, odd, zero);
+                let i16t = self.s.m.int(16);
+                let stored = self.begin_guarded(Some(even));
+                let half = self.s.m.cast(self.cur, Cast::Trunc, v, i16t);
+                let hu = self.s.m.undef(i16t);
+                let mask = self.s.m.i8(1);
+                let align = self.s.m.i32(2);
+                let void = self.s.t.void;
+                let args = [h, byte, iu, half, hu, hu, hu, mask, align];
+                self.s
+                    .op(self.cur, "rawBufferStore.i16", Attr::NoUnwind, void, 140, &args);
+                self.end_guarded(stored, &[]);
+                self.s.flags |= flags::LOW_PRECISION | flags::NATIVE_LOW_PRECISION;
+                self.begin_guarded(Some(not_even))
+            } else {
+                None
+            };
             for (op, x) in [(and, keep), (or, set)] {
                 let args = [h, op, aligned, iu, iu, x];
                 self.s
@@ -12421,6 +12445,7 @@ impl<'a> Lower<'a> {
                 }
                 self.end_guarded(second, &[]);
             }
+            self.end_guarded(native, &[]);
             self.end_guarded(at, &[]);
             return Ok(());
         }
