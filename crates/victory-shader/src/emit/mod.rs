@@ -646,11 +646,18 @@ pub fn emit(
             )
             || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
                 && c.digest == [0x50, 0xcf, 0x28, 0x32, 0x8b, 0x58, 0x05, 0x3d, 0xa8, 0x9a, 0x8d, 0xa0, 0x1a, 0xa1, 0x23, 0xc6];
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        // `VICTORY_WAVE_WIDE=last`: as unset, and the wave-wide form once more after every
+        // other form below, for a program they all leave at 64 lanes (which a 32-lane host
+        // refuses outright, so nothing that runs now changes).
+        let wide_last = wide_option.as_ref().is_some_and(|v| v == "last");
+        let wide_on = match &wide_option {
+            Some(v) if v != "last" => v == "1",
+            _ => scene_kernel,
+        };
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
-        let driver_loop = wide_option.is_none()
+        let driver_loop = (wide_option.is_none() || wide_last)
             && c.part(FourCC::DXIL).is_none()
             && c.part(FourCC::ACCC).is_some()
             && matches!(&original, Err(ShaderError::Unsupported { what, .. })
@@ -734,6 +741,14 @@ pub fn emit(
                 if done(&local) {
                     return local.map(|(shader, _)| shader);
                 }
+            }
+        }
+        if wide_last && !wide_on {
+            let base = forms[1].1.as_ref().map(|f| &f.0).or(forms[0].1.as_ref().map(|f| &f.0)).unwrap_or(p);
+            let again = widen(c, native, base, why, false, true);
+            report("wave-wide branches, last", &again);
+            if done(&again) {
+                return again.map(|(shader, _)| shader);
             }
         }
     }
