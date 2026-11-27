@@ -20,6 +20,16 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// The layer's own allocations (not the title's: its heaps are its own
+/// pages) go to mimalloc in a build without diagnostics; the diagnostics
+/// build keeps its counting allocator (`victory-gpu`'s `copystat`). The
+/// submitting thread spent 6 % of its samples in the system heap
+/// (`RtlpLowFragHeapAllocFromContext`, `RtlpFindEntry`, `RtlFreeHeap`,
+/// `RtlpInsertFreeBlock`; release build, RTX 5070 Ti, 2026-11-27).
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(
     name = "victory",

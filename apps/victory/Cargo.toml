@@ -21,6 +21,11 @@ memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
 
+# The layer's own allocator in a build without diagnostics (see `HEAP` in
+# main.rs); MIT licence.
+[target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
