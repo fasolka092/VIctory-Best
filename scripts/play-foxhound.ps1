@@ -81,6 +81,9 @@ $settings = @{
     # characters' facial skin out (eyes, teeth and hair drawn, the face not); off, faces are whole. It is
     # what keeps glass behind hair right, so that comes back once the faces' cause is known.
     VICTORY_EARLY_DEPTH = '0'
+    # Console wave64 programs that every other form leaves at 64 lanes (refused on NVIDIA) get the
+    # wave-wide form: hair shadow masks, GPU particle emission, decal trails, water transmission (20 of 22).
+    VICTORY_WAVE_WIDE = 'last'
     # Left out: the decal heap's defragmentation (5.6 ms of GPU a frame) and the heat-haze pass (smeared blocks)
     VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
     # Pipelines the title makes are written down, so `victory warm` can make them ahead
