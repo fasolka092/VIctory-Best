@@ -71,8 +71,13 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_AMBIENT", "0.8"),
     ("VICTORY_AMBIENT_AIR", "1.5"),
     ("VICTORY_AMBIENT_SPECULAR", "1"),
-    // Pixel programs keep the console's early depth test
-    ("VICTORY_EARLY_DEPTH", "1"),
+    // The console's early depth test off: with it on, characters' faces were
+    // left out (RTX 5070 Ti, 2026-11-27; as scripts\play-foxhound.ps1)
+    ("VICTORY_EARLY_DEPTH", "0"),
+    // Compute programs written for 64-lane waves get the wave-wide form
+    // where every other form leaves 64 lanes: 20 more run on 32-lane
+    // NVIDIA waves (as scripts\play-foxhound.ps1)
+    ("VICTORY_WAVE_WIDE", "last"),
     // Left out: the decal heap's defragmentation and the heat-haze pass
     ("VICTORY_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298"),
     // Pipelines the title makes are written down, for `victory warm`
