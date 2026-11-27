@@ -82,3 +82,24 @@ Thumbs.db
 # What the F1 menu saved
 /victory-settings.txt
 /victory-settings.*.txt
+
+# Local notes, agent files and helpers of whoever works on this tree (never published)
+CLAUDE.md
+.claude/
+/notes/
+/narzedzia/
+
+# Logs, caches, captures and saves of local runs (they hold the title's data: keep them outside)
+*.log
+/logs/
+/cache*/
+/data*/
+/capture*/
+/shots/
+/symbols/
+*.etl
+*.dmp
+
+# Python caches of helper scripts
+__pycache__/
+*.pyc
