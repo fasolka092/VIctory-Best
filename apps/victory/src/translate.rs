@@ -524,6 +524,46 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
+    // `VICTORY_DISASM_MATCH=<file>;<text>|<text>...`: the native code of the
+    // containers whose line holds one of the texts, in SP3 syntax, appended
+    // to the file (to read what a program does, e.g. which raw-address
+    // stores a ray-tracing builder stage makes).
+    if let Ok(spec) = std::env::var("VICTORY_DISASM_MATCH")
+        && let Some((file, texts)) = spec.split_once(';')
+    {
+        let line = example();
+        if texts
+            .split('|')
+            .any(|text| !text.is_empty() && line.contains(text))
+        {
+            use std::fmt::Write as _;
+            use std::io::Write as _;
+            let mut out = format!("==== {line}\n");
+            for n in &programs {
+                let _ = writeln!(out, "-- {:?} wave64 {} io {:?}", n.stage, n.wave64, n.io);
+                for param in &n.layout {
+                    let _ = writeln!(out, "   layout {param:?}");
+                }
+                match victory_shader::gfx10::decode(&n.code) {
+                    Ok(code) => {
+                        for i in code {
+                            let _ = writeln!(out, "  {:#06x} {}", i.offset, i.text(n.wave64));
+                        }
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "  (does not decode: {e})");
+                    }
+                }
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+            {
+                let _ = f.write_all(out.as_bytes());
+            }
+        }
+    }
     // `VICTORY_FAIL_DUMP=<dir>`: the first 3 containers of each failure reason, as the title
     // has them (`.cdxil`), to work on a translator gap offline
     let dump = std::env::var_os("VICTORY_FAIL_DUMP");
