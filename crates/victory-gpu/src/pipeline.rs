@@ -325,6 +325,19 @@ pub(crate) fn builder_rests(why: &'static str) {
     }
 }
 
+/// `VICTORY_RT_LITE=1`, with the structure builder on: the title's
+/// ray-traced shadows and reflections, and in place of its screen probes'
+/// rays (the diffuse indirect light) the stand-in of [`crate::ambient`], as
+/// without the builder. Those rays were the costliest ray-traced work on an
+/// RTX 5070 Ti (2026-11-27, VICTORY_GPU_TIMING): `CS_ScreenProbes_TraceRays_
+/// RayBinning_BVH_Mixed_ShaderBinning_WithFar` 4 ms a frame once the
+/// structures stood, 44 to 132 ms a dispatch (up to 640) in the first
+/// minutes in a place, while the builder builds them. Off unless set.
+pub(crate) fn rt_lite() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RT_LITE").is_some_and(|v| v == "1"))
+}
+
 /// At a dispatch of a builder pipeline: whether the builder runs (see
 /// [`Builder`]).
 #[cfg(windows)]

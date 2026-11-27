@@ -112,6 +112,11 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if skip_rt && named(shaders, b"CS_RaytracingResolve") {
         return Some("shades ray-tracing hits without BVH, left out");
     }
+    // With the builder and `VICTORY_RT_LITE`: no screen probe sends a ray (the
+    // stand-in lights instead), as without the builder.
+    if crate::pipeline::rt_lite() && named(shaders, b"CS_ScreenProbes_ActivateRays") {
+        return Some("the screen probes' rays with VICTORY_RT_LITE (the stand-in lights instead), left out");
+    }
     static SKIP_ACTIVATE_RAYS: OnceLock<bool> = OnceLock::new();
     let skip_activate = *SKIP_ACTIVATE_RAYS.get_or_init(|| {
         let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");

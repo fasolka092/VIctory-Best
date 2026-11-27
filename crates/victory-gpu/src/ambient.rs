@@ -133,9 +133,11 @@ fn set() -> Set {
 }
 
 /// Whether a stand-in is on (for the diffuse light or for reflections):
-/// set, and the title's rays find nothing.
+/// set, and the title's rays find nothing, or its screen probes send none
+/// (`crate::pipeline::rt_lite`).
 pub(crate) fn on() -> bool {
-    (set() != Set::Off || specular().is_some()) && !crate::pipeline::builder_runs()
+    (set() != Set::Off || specular().is_some())
+        && (!crate::pipeline::builder_runs() || crate::pipeline::rt_lite())
 }
 
 /// `VICTORY_AMBIENT_SPECULAR=<share>[,<sky>]`: reflections whose rays found
