@@ -3110,10 +3110,11 @@ impl HostHeap {
                     let most = LATE[2].fetch_max(frames, Relaxed).max(frames);
                     if n == 1 || n.is_multiple_of(5000) {
                         tracing::info!(
-                            "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then",
+                            "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then; {} slots of textures without a host copy given it while they waited (VICTORY_WAITING_STAND_IN)",
                             all as f64 / n as f64,
                             LATE[3].load(Relaxed),
-                            LATE[4].load(Relaxed)
+                            LATE[4].load(Relaxed),
+                            STOOD_IN.load(Relaxed)
                         );
                     }
                 } else {
@@ -4092,14 +4093,25 @@ impl HostHeap {
             } else {
                 make_twinned(&view, self.at(index), self.twin(index))
             };
+            // A texture that waits for its host copy shows the neutral texture
+            // meanwhile, not nothing ([`waiting_stand_in`]).
+            let mut stand_in = None;
             if kept.is_none() && !self.sampler {
-                null_for(&view, self.at(index));
+                if later && waiting_stand_in() && is_texture_view(&view) {
+                    stand_in = neutral_for(&view, self.at(index));
+                    STOOD_IN.fetch_add(
+                        u64::from(stand_in.is_some()),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                } else {
+                    null_for(&view, self.at(index));
+                }
             }
             if kept.is_some() || !self.sampler {
                 self.put(index);
             }
             self.twin_made(index, kept.is_some() && twinned(&view));
-            self.keep(index, kept.flatten());
+            self.keep(index, kept.flatten().or(stand_in));
             self.quick_is(index, if later { 0 } else { key });
             drop(held);
             self.unmake_stale(index, stale);
@@ -5178,6 +5190,22 @@ fn from_base(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, base: u32) {
 /// Writes of a slot with another view of the placed texture it showed,
 /// since the start: the slot kept showing the old view.
 pub(crate) static KEPT_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a slot written with a view of a texture that has no host copy
+/// yet shows the neutral texture until it has one (`VICTORY_WAITING_STAND_IN=1`;
+/// off by default), of the view's dimension where that is 2D or a 2D array,
+/// rather than a null view. Null reads black, and nothing for a cut-out:
+/// host copies idle 5 s go while the card is near the texture queue's line
+/// (all the time on a 16 GB card, 14.4 of 14.9 GB), and a slot written with
+/// one of them again read null until the texture was used and uploaded
+/// (2026-11-28, RTX 5070 Ti: bushes going black or gone for a frame or two).
+fn waiting_stand_in() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAITING_STAND_IN").is_some_and(|v| v == "1"))
+}
+
+/// Slots [`waiting_stand_in`] gave the neutral texture, since the start.
+pub(crate) static STOOD_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether a slot written with another view of the placed texture it
 /// shows keeps showing the old one until the new is made;

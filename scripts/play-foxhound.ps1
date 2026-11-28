@@ -89,6 +89,9 @@ $settings = @{
     # Textures picked by index that the title fills after their upload: looked at in every 64 KiB block, and
     # for as long as they are shown (2026-11-28, RTX 5070 Ti: no more patches of other blocks on a shirt or a beard)
     VICTORY_DENSE_PRINT = '1'; VICTORY_RECHECK_FOREVER = '1'
+    # A slot whose new texture is not on the card yet keeps the texture it showed if it is of the same dimension,
+    # else shows the neutral texture: not black (or a cut-out's leaves gone) for the frames until it is uploaded
+    VICTORY_KEEP_SHOWN = '2'; VICTORY_WAITING_STAND_IN = '1'
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
