@@ -92,6 +92,15 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_POOL_SMALL", "0"),
     ("VICTORY_TABLED_REREAD", "1"),
     ("VICTORY_QUEUE_HOST_TEXTURES", "0"),
+    // Textures picked by index the title fills after their upload: looked at
+    // in every 64 KiB block, for as long as shown (as the launcher)
+    ("VICTORY_DENSE_PRINT", "1"),
+    ("VICTORY_RECHECK_FOREVER", "1"),
+    // A slot keeps an old texture of the same dimension while its new one
+    // waits; a texture whose slot is asked for again gets its host copy
+    // (some were never made: black) (as the launcher)
+    ("VICTORY_KEEP_SHOWN", "2"),
+    ("VICTORY_WAIT_AGAIN", "1"),
     // Descriptor heaps' records
     ("VICTORY_HEAP_SYNC_FIRST", "1"),
     ("VICTORY_SYNC_IN_PLACE", "1"),
@@ -121,7 +130,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_PIPELINE_BOOK", "1"),
     // Memory stack (skornuta): texture slots left unused are given back, old command allocators
     // are taken anew, small buffers share card memory (off since .8; on again 2026-11-28)
-    ("VICTORY_SLOT_EVICT", "1"),
+    // Slot eviction off: on a card the texture queue fills to 95 % it runs all
+    // the time, and slots let go read black (as the launcher, 2026-11-28)
+    ("VICTORY_SLOT_EVICT", "0"),
     ("VICTORY_ALLOCATOR_TRIM", "1"),
     ("VICTORY_BUDGET_PACK", "1"),
 ];
