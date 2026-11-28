@@ -17,6 +17,34 @@ use windows::core::PCSTR;
 use super::{Shader, Translated};
 use crate::host::host;
 
+/// `make` (a pipeline's creation), tried again up to four times, 0.5 to 4 s
+/// apart, while the host answers that it is out of memory: the answer stands
+/// for the run otherwise (a pipeline is made once), and it comes while the
+/// PC's memory is short for a moment, as the world loads. The weather
+/// particles' first program (`weatherParticle:CS_BeginUpdate`) was refused so
+/// in both of a player's sessions (2026-11-28, 31 GB of RAM), and no rain
+/// particle ran for the rest of them.
+fn again_out_of_memory<T>(
+    shaders: &impl std::fmt::Debug,
+    mut make: impl FnMut() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    let mut tries = 0u32;
+    loop {
+        match make() {
+            Err(e) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY && tries < 4 => {
+                tries += 1;
+                tracing::info!(
+                    ?shaders,
+                    tries,
+                    "host pipeline refused for want of memory: tried again"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(250 << tries));
+            }
+            made => return made,
+        }
+    }
+}
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -620,13 +648,15 @@ impl HostPipeline {
                 ..Default::default()
             };
             let name = super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
-            let made = super::library::pipeline(
-                &name,
-                // SAFETY: the description points at live data.
-                |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateComputePipelineState(&desc) },
-            );
+            let made = again_out_of_memory(&shaders, || {
+                super::library::pipeline(
+                    &name,
+                    // SAFETY: the description points at live data.
+                    |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
+                    // SAFETY: as above.
+                    || unsafe { host.device.CreateComputePipelineState(&desc) },
+                )
+            });
             let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {
@@ -769,13 +799,15 @@ impl HostPipeline {
             if depth_bounds {
                 return graphics_depth_bounds_pipeline(&host.device, &root, desc, g.depth1(), name);
             }
-            super::library::pipeline(
-                name,
-                // SAFETY: the description points at live data.
-                |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateGraphicsPipelineState(desc) },
-            )
+            again_out_of_memory(&shaders, || {
+                super::library::pipeline(
+                    name,
+                    // SAFETY: the description points at live data.
+                    |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
+                    // SAFETY: as above.
+                    || unsafe { host.device.CreateGraphicsPipelineState(desc) },
+                )
+            })
         };
         let mut made = make(&desc, &name(rect_gs.as_ref()));
         if made.is_err() && rect_gs.is_some() {
@@ -1524,5 +1556,29 @@ mod tests {
             element(DXGI_FORMAT_R32_FLOAT, D3D12_APPEND_ALIGNED_ELEMENT),
         ];
         let _ = offsets(&inputs);
+    }
+
+    /// A refusal for want of memory is tried again until the host makes the
+    /// pipeline; any other refusal stands at once.
+    #[test]
+    fn out_of_memory_is_tried_again() {
+        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
+        let mut calls = 0;
+        let made = super::again_out_of_memory(&"test", || {
+            calls += 1;
+            if calls < 3 {
+                Err(E_OUTOFMEMORY.into())
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(made.ok(), Some(3));
+        let mut calls = 0;
+        let refused = super::again_out_of_memory(&"test", || -> windows::core::Result<u32> {
+            calls += 1;
+            Err(E_INVALIDARG.into())
+        });
+        assert!(refused.is_err());
+        assert_eq!(calls, 1);
     }
 }
