@@ -40,6 +40,25 @@ const PARAMETER: u32 = 6;
 // Description types.
 const CREATE_UPSCALE: u64 = 0x1_0000;
 const DISPATCH_UPSCALE: u64 = 0x1_0001;
+const QUERY_JITTER_PHASE_COUNT: u64 = 0x1_0004;
+
+/// The jitter phase count query: the render and display widths, and where
+/// the count goes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct JitterPhaseCount {
+    header: Header,
+    render_width: u32,
+    display_width: u32,
+    out: *mut i32,
+}
+
+/// FidelityFX's jitter phase count for an upscaling from `render` to
+/// `display` pixels wide: eight phases per output pixel's area.
+fn phase_count(render: u32, display: u32) -> i32 {
+    let ratio = display as f32 / render.max(1) as f32;
+    (8.0 * ratio * ratio) as i32
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -288,9 +307,72 @@ extern "C" fn ffxQuery(context: *mut *mut c_void, desc: *mut Header) -> u32 {
             seen.push(kind);
             tracing::info!(kind = format_args!("{kind:#x}"), "FidelityFX: the title asks a query of this kind (answered by its own DLL)");
         }
+        drop(seen);
+        if kind == QUERY_JITTER_PHASE_COUNT {
+            return jitter_phase_count(context, desc, query);
+        }
     }
     // SAFETY: the title's own function, with its arguments.
     unsafe { std::mem::transmute::<*const (), Call>(query)(context, desc) }
+}
+
+/// The jitter phase count, asked of the title's own DLL, whose context DLSS
+/// had made at its shipping sizes: what it answers is told in the log, and
+/// with DLSS upscaling a failed answer or one of a single phase (no jitter:
+/// DLSS then gets the same samples every frame, a soft picture) is replaced
+/// by FidelityFX's count for the widths asked.
+fn jitter_phase_count(context: *mut *mut c_void, desc: *mut Header, query: *const ()) -> u32 {
+    // SAFETY: the title's own function, with its arguments.
+    let code = unsafe { std::mem::transmute::<*const (), Call>(query)(context, desc) };
+    // SAFETY: a phase count query, by its type.
+    let q = unsafe { desc.cast::<JitterPhaseCount>().read() };
+    // SAFETY: where the title asked the count to go, when it named a place.
+    let answered = (!q.out.is_null()).then(|| unsafe { q.out.read() });
+    let ours = phase_count(q.render_width, q.display_width);
+    let replace = streamline::upscaling()
+        && !q.out.is_null()
+        && q.render_width > 0
+        && q.render_width < q.display_width
+        && (code != OK || answered.is_none_or(|n| n <= 1));
+    static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if TOLD.fetch_add(1, Relaxed) < 8 {
+        tracing::info!(
+            code,
+            render_width = q.render_width,
+            display_width = q.display_width,
+            answered = ?answered,
+            fidelityfx_count = ours,
+            replaced = replace,
+            "FidelityFX: the jitter phase count the title asked for"
+        );
+    }
+    if replace {
+        // SAFETY: as above.
+        unsafe { q.out.write(ours) };
+        return OK;
+    }
+    code
+}
+
+/// The upscalings' jitter as the title gives it: how many had none, and a
+/// line every 2,048 (a camera that stands still between frames gives DLSS
+/// nothing to add detail from).
+fn tally_jitter(jitter: [f32; 2]) {
+    use std::sync::atomic::AtomicU64;
+    static ALL: AtomicU64 = AtomicU64::new(0);
+    static STILL: AtomicU64 = AtomicU64::new(0);
+    if jitter == [0.0, 0.0] {
+        STILL.fetch_add(1, Relaxed);
+    }
+    let all = ALL.fetch_add(1, Relaxed) + 1;
+    if all <= 8 || all % 2048 == 0 {
+        tracing::info!(
+            jitter = ?jitter,
+            without = STILL.load(Relaxed),
+            of = all,
+            "FidelityFX: an upscaling's jitter, and how many had none so far"
+        );
+    }
 }
 
 extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
@@ -312,6 +394,7 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
     // SAFETY: an upscaling, by its type.
     let d = unsafe { desc.cast::<DispatchUpscale>().read() };
     first_dispatch(&d, &created);
+    tally_jitter(d.jitter);
     let up = upscale(&d, &created, handle);
     match streamline::upscale(&up) {
         Taken::Dlss => OK,
@@ -465,6 +548,17 @@ mod tests {
         assert_eq!((up.pre_exposure, up.frame_ms), (1.5, 33.3));
         let up = upscale(&dispatch([0, 0]), &Created { max_output: [1920, 1080], ..created }, 0);
         assert_eq!(up.camera.output, [1920, 1080]);
+    }
+
+    /// FidelityFX's phase count: 8 at no scaling, 18 for 1706 to 2560 (the
+    /// title's quality mode at 1440p), 32 at half the width.
+    #[test]
+    fn phase_counts_are_fidelityfxs() {
+        assert_eq!(offset_of!(JitterPhaseCount, render_width), 0x10);
+        assert_eq!(offset_of!(JitterPhaseCount, out), 0x18);
+        assert_eq!(phase_count(2560, 2560), 8);
+        assert_eq!(phase_count(1706, 2560), 18);
+        assert_eq!(phase_count(1280, 2560), 32);
     }
 
     /// A context at other sizes than the shipping FSR4's is made at those
