@@ -365,7 +365,7 @@ fn tally_jitter(jitter: [f32; 2]) {
         STILL.fetch_add(1, Relaxed);
     }
     let all = ALL.fetch_add(1, Relaxed) + 1;
-    if all <= 8 || all % 2048 == 0 {
+    if all <= 8 || all.is_multiple_of(2048) {
         tracing::info!(
             jitter = ?jitter,
             without = STILL.load(Relaxed),
