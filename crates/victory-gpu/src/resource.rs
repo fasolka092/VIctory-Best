@@ -1312,6 +1312,11 @@ struct Hosted {
     /// made after that came back: not taken so again for [`PROTECT_MS`].
     slot_evicted: std::sync::atomic::AtomicU64,
     slot_returned: std::sync::atomic::AtomicU64,
+    /// When [`let_go_idle`] last let its host copy go, and when a copy made
+    /// soon after that came ([`hot_ms`]): kept from the sweep for a while
+    /// (`crate::host::moment`; 0: not).
+    gone_at: std::sync::atomic::AtomicU64,
+    hot: std::sync::atomic::AtomicU64,
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1459,6 +1464,37 @@ pub(crate) fn want_level(this: This, first: u32) {
 #[cfg(windows)]
 pub(crate) static KINDS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+/// A host copy made again within this long of [`let_go_idle`] letting it go
+/// is one the title still uses now and then ([`hot_ms`]).
+#[cfg(windows)]
+const BACK_SOON_MS: u64 = 30_000;
+
+/// For how long a texture whose host copy was made again soon after it went
+/// is passed over by [`let_go_idle`] (`VICTORY_TEXTURE_HOT_MS`, 0 or unset:
+/// not at all, as before). The sweep lets copies idle 5 s go whenever the
+/// card is near the texture queue's line, which the queue fills up to: on a
+/// 16 GB card that is all the time (14.4 of 14.9 GB), and textures seen now
+/// and then, such as bushes, went and were made again over and over; each
+/// time their slots showed nothing, or the neutral texture, until the upload
+/// had run (2026-11-28, RTX 5070 Ti: 880,000 such slots in 2.5 min of a
+/// cutscene, flickering bushes in the open world).
+#[cfg(windows)]
+pub(crate) fn hot_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_HOT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// Since the start: host copies made again within [`BACK_SOON_MS`] of going
+/// (kept from then on), and looks of the sweep that passed one over as hot.
+#[cfg(windows)]
+pub(crate) static HOT: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Every title texture alive (not buffers), by address: for the sweep and
 /// the memory line. A texture leaves the table before it is freed.
@@ -1803,6 +1839,12 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         if r.host.gone.load(Relaxed) {
             KINDS[4].fetch_add(1, Relaxed);
             KINDS[5].fetch_add(host.bytes, Relaxed);
+            // Wanted again soon after it went: kept from the sweep ([`hot_ms`]).
+            let gone_at = r.host.gone_at.load(Relaxed);
+            if hot_ms() > 0 && gone_at != 0 && !crate::host::long_ago(gone_at, BACK_SOON_MS, 0) {
+                r.host.hot.store(crate::host::moment().max(1), Relaxed);
+                HOT[0].fetch_add(1, Relaxed);
+            }
         }
         KINDS[6].fetch_add(1, Relaxed);
         *made = Some((std::sync::Arc::new(host), twin));
@@ -2387,6 +2429,11 @@ pub(crate) fn let_go_idle() {
         if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
             continue;
         }
+        let hot = r.host.hot.load(Relaxed);
+        if hot != 0 && !crate::host::long_ago(hot, hot_ms(), 0) {
+            HOT[1].fetch_add(1, Relaxed);
+            continue;
+        }
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
             let idle = made.as_ref().is_some_and(|(host, _)| {
@@ -2412,6 +2459,7 @@ pub(crate) fn let_go_idle() {
         };
         if let Some((host, _)) = gone {
             r.host.gone.store(true, Relaxed);
+            r.host.gone_at.store(crate::host::moment().max(1), Relaxed);
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
             went += 1;
@@ -3246,6 +3294,8 @@ fn hand_out_resource(
             grown: std::sync::atomic::AtomicBool::new(false),
             slot_evicted: std::sync::atomic::AtomicU64::new(0),
             slot_returned: std::sync::atomic::AtomicU64::new(0),
+            gone_at: std::sync::atomic::AtomicU64::new(0),
+            hot: std::sync::atomic::AtomicU64::new(0),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).

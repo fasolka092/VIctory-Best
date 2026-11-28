@@ -1480,6 +1480,14 @@ impl View {
 static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Textures waiting for their host copy now ([`WAITING`]), and the slots
+/// waiting for them.
+#[cfg(windows)]
+pub(crate) fn waiting_counts() -> (usize, usize) {
+    let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    (waiting.len(), waiting.values().map(Vec::len).sum())
+}
+
 /// Textures given their host copy since [`make_waiting`] last ran.
 #[cfg(windows)]
 static MADE_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
@@ -1494,6 +1502,20 @@ pub(crate) fn texture_made(resource: usize) {
         .push(resource);
 }
 
+/// Whether a texture that waits for its host copy gets it when one of its
+/// slots is asked for again (`VICTORY_WAIT_AGAIN=1`; off by default): the
+/// title's views written when it creates a texture are asked for once, a
+/// slot the title's lists read is asked for at each submission that names
+/// it. Shaders read many slots by index alone, and no draw asked for those
+/// textures' host copies: in a cutscene 490 textures (3,400 slots) waited
+/// for minutes, their slots null (black, or nothing for a cut-out) or
+/// neutral, and were asked for 4,000 times a second (2026-11-28, RTX 5070
+/// Ti; the player's black textures).
+fn made_when_asked_again() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_AGAIN").is_some_and(|v| v == "1"))
+}
+
 /// The slot at `handle` was written with a view of texture `resource`,
 /// which has no host copy: it waits for one.
 #[cfg(windows)]
@@ -1501,15 +1523,18 @@ fn wait_for(resource: usize, handle: u64) {
     /// A texture with more slots waiting than this is in use for all we
     /// know (its views are being copied about): its host copy is made.
     const MOST: usize = 64;
-    let many = {
+    let (many, again) = {
         let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         let slots = waiting.entry(resource).or_default();
-        if !slots.contains(&handle) {
+        let again = slots.contains(&handle);
+        if !again {
             slots.push(handle);
         }
-        slots.len() > MOST
+        (slots.len() > MOST, again)
     };
-    if many {
+    // The same slot asked for again while it waits: something reads it
+    // ([`made_when_asked_again`]).
+    if many || again && made_when_asked_again() {
         // Makes it, and notes it made.
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {

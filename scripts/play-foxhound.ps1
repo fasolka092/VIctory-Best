@@ -92,6 +92,8 @@ $settings = @{
     # A slot whose new texture is not on the card yet keeps the texture it showed if it is of the same dimension,
     # else shows the neutral texture: not black (or a cut-out's leaves gone) for the frames until it is uploaded
     VICTORY_KEEP_SHOWN = '2'; VICTORY_WAITING_STAND_IN = '1'
+    # A texture whose slot is asked for again while it waits for its host copy gets it (some were never made: black)
+    VICTORY_WAIT_AGAIN = '1'
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'

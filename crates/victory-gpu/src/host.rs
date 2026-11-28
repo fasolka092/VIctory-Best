@@ -10176,7 +10176,7 @@ impl Meter {
                      levels viewed alone ({} MB on the card, {} MB of title memory whole), {grown} replaced by one with more levels, \
                      {flipped} slots made from their new view after its upload had run ({missed} written again first); {} uploads left \
                      out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free; \
-                     {} looks for textures to let go, {:.2} ms each, the longest {:.1}",
+                     {} looks for textures to let go, {:.2} ms each, the longest {:.1}; host copies let go as idle {} ({} MB),                      made again {} ({} MB), {} of them within 30 s (kept from then on), {} looks that kept one as hot                      (VICTORY_TEXTURE_HOT_MS)",
                     bytes >> 20,
                     whole >> 20,
                     crate::draw::HEAP_TEXTURES_SAME.load(Ordering::Relaxed),
@@ -10185,7 +10185,13 @@ impl Meter {
                     crate::resource::SWEPT_US[1].load(Ordering::Relaxed) as f64
                         / 1e3
                         / crate::resource::SWEPT_US[0].load(Ordering::Relaxed).max(1) as f64,
-                    crate::resource::SWEPT_US[2].load(Ordering::Relaxed) as f64 / 1e3
+                    crate::resource::SWEPT_US[2].load(Ordering::Relaxed) as f64 / 1e3,
+                    crate::resource::KINDS[2].load(Ordering::Relaxed),
+                    crate::resource::KINDS[3].load(Ordering::Relaxed) >> 20,
+                    crate::resource::KINDS[4].load(Ordering::Relaxed),
+                    crate::resource::KINDS[5].load(Ordering::Relaxed) >> 20,
+                    crate::resource::HOT[0].load(Ordering::Relaxed),
+                    crate::resource::HOT[1].load(Ordering::Relaxed)
                 );
             }
             {

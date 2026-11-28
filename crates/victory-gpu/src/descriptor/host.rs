@@ -3110,11 +3110,13 @@ impl HostHeap {
                     let most = LATE[2].fetch_max(frames, Relaxed).max(frames);
                     if n == 1 || n.is_multiple_of(5000) {
                         tracing::info!(
-                            "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then; {} slots of textures without a host copy given it while they waited (VICTORY_WAITING_STAND_IN)",
+                            "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: {n}, {:.2} frames after they were asked for, the longest {most}; the neutral texture meanwhile in {}; {} not shown any more by then; {} slots of textures without a host copy given it while they waited (VICTORY_WAITING_STAND_IN); waiting now: {} textures, {} slots",
                             all as f64 / n as f64,
                             LATE[3].load(Relaxed),
                             LATE[4].load(Relaxed),
-                            STOOD_IN.load(Relaxed)
+                            STOOD_IN.load(Relaxed),
+                            super::waiting_counts().0,
+                            super::waiting_counts().1
                         );
                     }
                 } else {
