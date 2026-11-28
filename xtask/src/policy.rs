@@ -148,14 +148,18 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let allowed = ALLOWED_NAMES.contains(&name)
+    let allowed = path == "bindings.ini"
+        || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
             .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    // Rust source has no size limit: it is our own text, checked by the
+    // rules below (no binary content, no long encoded runs); the emitter is
+    // past 640 KiB upstream too (owner's decision, 2026-11-27).
+    if content.len() > MAX_FILE_SIZE && ext.as_deref() != Some("rs") {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
@@ -239,6 +243,13 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_the_root_bindings_template_with_content_checks() {
+        assert!(check("bindings.ini", b"MoveUp = W\n").is_empty());
+        assert!(!check("other/bindings.ini", b"MoveUp = W\n").is_empty());
+        assert!(!check("bindings.ini", b"MZ\x90\0").is_empty());
+    }
+
+    #[test]
     fn rejects_game_like_files() {
         assert!(!check("assets/tex.dds", b"DDS \x7c\0\0\0").is_empty());
         assert!(
@@ -250,9 +261,17 @@ mod tests {
             "extension not allowed"
         );
         assert!(
-            !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
+            !check("notes.txt", &vec![b' '; 700 * 1024]).is_empty(),
             "too big"
         );
+    }
+
+    #[test]
+    fn rust_source_has_no_size_limit() {
+        let code = "fn f() {}
+".repeat(80_000);
+        assert!(code.len() > 640 * 1024);
+        assert!(check("crates/x/src/big.rs", code.as_bytes()).is_empty());
     }
 
     #[test]
