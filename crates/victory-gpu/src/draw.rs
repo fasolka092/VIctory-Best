@@ -841,6 +841,28 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 /// memory is looked at again, each counted from the look before.
 const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 
+/// Frames until the look after look `looks` at an uploaded texture picked
+/// by index ([`RECHECK_FRAMES`]); none after the last, unless
+/// `VICTORY_RECHECK_FOREVER=1` (off by default): then every
+/// [`RECHECK_FOREVER_FRAMES`] for as long as the slot shows the texture.
+/// Changes were found at the last look (576 frames after the upload, 9 in a
+/// run of 2026-11-28), so later ones go unseen; a look reads at most a
+/// few tens of KiB.
+fn next_look(looks: u8) -> Option<u64> {
+    static FOREVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let forever = || std::env::var_os("VICTORY_RECHECK_FOREVER").is_some_and(|v| v == "1");
+    match RECHECK_FRAMES.get(usize::from(looks) + 1) {
+        Some(&wait) => Some(wait),
+        None => FOREVER
+            .get_or_init(forever)
+            .then_some(RECHECK_FOREVER_FRAMES),
+    }
+}
+
+/// With `VICTORY_RECHECK_FOREVER=1`: frames between the looks after the
+/// last of [`RECHECK_FRAMES`].
+const RECHECK_FOREVER_FRAMES: u64 = 300;
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -3280,8 +3302,8 @@ impl State {
                 if looked == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::UNCHANGED);
-                    tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
-                        Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
+                    tells.tell(index, write, match next_look(looks) {
+                        Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks.saturating_add(1), uploaded),
                         None => Told::Done(None),
                     });
                     continue;

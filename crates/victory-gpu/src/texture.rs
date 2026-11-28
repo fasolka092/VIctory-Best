@@ -1785,6 +1785,11 @@ pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
 /// (a texture streams in whole mips; the small ones lie first). Read
 /// through the kernel, so pages not there count as zeros.
 pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
+    print_of(at, len, dense_print())
+}
+
+/// [`fingerprint`], with a piece of every 64 KiB block read if `dense`.
+fn print_of(at: u64, len: u64, dense: bool) -> u64 {
     const WINDOW: usize = 16 << 10;
     thread_local! {
         static READ: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1801,6 +1806,20 @@ pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
         };
         if len <= 3 * WINDOW {
             take(0, len);
+        } else if dense {
+            // The start whole (the small mips), then a piece of every
+            // 64 KiB block after it (of every few on big textures: at most
+            // 128 pieces), and the end.
+            take(0, WINDOW);
+            let stride = (len / DENSE_PIECES)
+                .next_multiple_of(64 << 10)
+                .max(64 << 10);
+            let mut from = 64 << 10;
+            while from + DENSE_PIECE <= len - DENSE_PIECE {
+                take(from, DENSE_PIECE);
+                from += stride;
+            }
+            take(len - DENSE_PIECE, DENSE_PIECE);
         } else {
             take(0, WINDOW);
             take((len / 2) & !0xfff, WINDOW);
@@ -1809,6 +1828,26 @@ pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
     });
     let first = (print as u64 ^ (print >> 64) as u64).to_le_bytes();
     u64::from_le_bytes(first) | 1
+}
+
+/// With [`dense_print`]: the bytes read of each 64 KiB block, and the most
+/// blocks read.
+const DENSE_PIECE: usize = 2 << 10;
+const DENSE_PIECES: usize = 128;
+
+/// Whether [`fingerprint`] reads a piece of every 64 KiB block of a texture
+/// over 48 KiB (`VICTORY_DENSE_PRINT=1`; off by default) rather than 16 KiB
+/// at its start, middle and end. The title fills some textures picked by
+/// index after their upload, through other addresses of the same pages
+/// (2026-11-28: 150-200 found changed a run, 1 to 16 frames after the
+/// upload, their blocks shown at 9 to 127 other places); a change that
+/// misses the three windows leaves the host copy part old for the rest of
+/// the run: patches of other textures' blocks on shirts, faces and caps.
+/// About the same bytes are read (20 KiB for a 544 KiB texture, 70 KiB for
+/// 2.2 MB, at most 272 KiB).
+fn dense_print() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DENSE_PRINT").is_some_and(|v| v == "1"))
 }
 
 /// Whether a title texture has a staging buffer: a list recorded its
@@ -2554,6 +2593,30 @@ mod allocation_costs {
             }
             println!("{mb} MB: a fingerprint, {:.1} us", began.elapsed().as_secs_f64() * 1e6 / f64::from(N));
         }
+    }
+
+    /// A block written after the first look that lies outside the three
+    /// windows changes the dense fingerprint alone (`VICTORY_DENSE_PRINT`).
+    #[cfg(windows)]
+    #[test]
+    fn the_dense_print_sees_a_block_the_windows_miss() {
+        let mut texture = vec![1u8; 1 << 20];
+        let at = texture.as_ptr() as u64;
+        let (windows, dense) = (
+            super::print_of(at, 1 << 20, false),
+            super::print_of(at, 1 << 20, true),
+        );
+        // The first bytes of the sixth 64 KiB block: no window reads them.
+        texture[5 << 16..(5 << 16) + 64].fill(7);
+        let at = texture.as_ptr() as u64;
+        assert_eq!(super::print_of(at, 1 << 20, false), windows);
+        assert_ne!(super::print_of(at, 1 << 20, true), dense);
+        // Nor does it miss what the windows see.
+        texture[5 << 16..(5 << 16) + 64].fill(1);
+        assert_eq!(super::print_of(at, 1 << 20, true), dense);
+        texture[(1 << 20) - 8] = 9;
+        assert_ne!(super::print_of(at, 1 << 20, false), windows);
+        assert_ne!(super::print_of(at, 1 << 20, true), dense);
     }
 
     /// The digest tells every length and every changed byte apart, zeros
