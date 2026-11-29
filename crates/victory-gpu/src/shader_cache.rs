@@ -82,6 +82,8 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_BOUNDS",
             "VICTORY_BVH_MISS",
             "VICTORY_NAN_SCRUB",
+            // (Without it, `VICTORY_HDR_CLAMP=0` was served the clamped translations.)
+            "VICTORY_HDR_CLAMP",
             "VICTORY_THREAD_TICKET",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",

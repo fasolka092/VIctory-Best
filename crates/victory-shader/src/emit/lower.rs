@@ -4633,6 +4633,12 @@ impl<'a> Lower<'a> {
     /// Holds a pixel float colour output to `[-65024, 65024]` (`VICTORY_HDR_CLAMP`).
     /// Prevents >65504 values from becoming `+Inf` in 16-bit float host targets
     /// (which the title's tonemap turns into black blobs/glitter).
+    ///
+    /// A NaN is written as it is, as the console writes it: a unorm target
+    /// takes it as 0, a float one keeps it. Made the largest value (as this
+    /// was ported), every NaN a material program made became 1.0 in a unorm
+    /// target: red specks all over the dark police uniforms and shirts of the
+    /// opening (upstream issue #2057; bisected to this clamp, 2026-11-29).
     fn clamp_hdr(&mut self, f: V) -> V {
         if !hdr_clamp() {
             return f;
@@ -4642,8 +4648,9 @@ impl<'a> Lower<'a> {
         let max = self.s.m.f32(HDR_MAX.to_bits());
         let lo = self.binary(35, f, min); // FMax
         let hi = self.binary(36, lo, max); // FMin
+        // (FMax and FMin give the number for a NaN: the bound, without this.)
         let nan = self.is_nan_f32(f);
-        self.s.m.select(c, nan, max, hi)
+        self.s.m.select(c, nan, f, hi)
     }
 
     /// Whether an f32 value is NaN, tested in integer arithmetic so host
