@@ -47,6 +47,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **Write guards keep off thread stacks** | a block guarded under a task running on it took the process down with nothing logged |
 | 🟩 | **The present no longer locks itself** | a hang when the two-plane composer could not be made |
 | 🟩 | **`victory.exe play` (a double click) has the launcher's settings** | the built-in start lacked the texture fixes |
+| 🟩 | **A NaN pixel colour is written as it is** (the HDR range clamp gave it the largest value) | bright red specks all over dark police uniforms and shirts (upstream issue #2057) |
 
 ## Measured
 
@@ -125,7 +126,7 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
   place. A hardware (DXR) path is not there yet.
 - The layer's own CPU work per frame (keeping the title's memory and the GPU's in step) sets the frame rate; the
   GPU is idle for part of each frame.
-- Red specks on some characters' clothes (police uniforms); now and then a black texture.
+- In cutscenes a model may show white for 2-4 seconds before its textures arrive; now and then a black texture.
 - A face in a cutscene may still show coloured blocks in some runs.
 - The title takes nearly all of a 32 GB PC's memory.
 
