@@ -48,6 +48,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The present no longer locks itself** | a hang when the two-plane composer could not be made |
 | 🟩 | **`victory.exe play` (a double click) has the launcher's settings** | the built-in start lacked the texture fixes |
 | 🟩 | **A NaN pixel colour is written as it is** (the HDR range clamp gave it the largest value) | bright red specks all over dark police uniforms and shirts (upstream issue #2057) |
+| 🟩 | **The texture pass takes 8 ms of a frame** (`VICTORY_TEXSPK_PASS_MS=8`, as `victory.exe play`) | with commit to spare, textures arrive in time without lengthening busy frames |
 
 ## Measured
 
@@ -100,6 +101,12 @@ Diagnostics build (frame timelines, captures, GPU timing):
    $env:VICTORY_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves
    target\release\victory.exe shaders
    ```
+4. **32 GB of RAM: give Windows a larger page file.** The title commits nearly all of a 32 GB PC's memory; with
+   Windows' own page file it leaves under 1.5 GB of commit at times, and the layer then sends textures at 16 MB a
+   frame to stay clear of an out-of-memory crash: models in cutscenes show white for seconds after a cut. A fixed
+   page file of 32-48 GB on a second SSD (System Properties > Advanced > Performance > Virtual memory; restart)
+   left 13-16 GB of commit, and the textures of a cut arrived in time (169 frames late at worst before, 98 after).
+   It is a reserve: the page file was hardly written to (under 1 GB).
 
 ## Run
 
@@ -126,7 +133,8 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
   place. A hardware (DXR) path is not there yet.
 - The layer's own CPU work per frame (keeping the title's memory and the GPU's in step) sets the frame rate; the
   GPU is idle for part of each frame.
-- In cutscenes a model may show white for 2-4 seconds before its textures arrive; now and then a black texture.
+- In cutscenes a model may show white for 2-4 seconds before its textures arrive on a 32 GB PC with Windows' own page
+  file (see Set up, step 4); in crowded shots (the beach) it may still take a second or two. Now and then a black texture.
 - A face in a cutscene may still show coloured blocks in some runs.
 - The title takes nearly all of a 32 GB PC's memory.
 
