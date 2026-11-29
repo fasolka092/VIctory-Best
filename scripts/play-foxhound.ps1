@@ -88,6 +88,10 @@ $settings = @{
     # Textures: pool with no blocks made ahead, 32 ms a pass, no catch-up, levels not on demand (sharp)
     VICTORY_TEXTURE_POOL = '1'; VICTORY_RIPE_BLOCKS = '0'; VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_TEXTURE_CATCHUP = '0'
     VICTORY_TEXTURE_STAGE_MS = '32'; VICTORY_LEVELS_ON_DEMAND = '0'
+    # The texture pass's runs take 8 ms of a frame together, as victory.exe play's: with commit to spare (a large
+    # page file) the pass is no longer held to 16 MB a frame, and without a cap its runs (32 ms each) lengthened
+    # busy frames (p99 34 -> 45 ms); with it 39 ms, the textures of a cut still in time (2026-11-29).
+    VICTORY_TEXSPK_PASS_MS = '8'
     VICTORY_PRELUDE_UPLOADS = '1'; VICTORY_SHOW_NEW_LATER = '1'; VICTORY_POOL_SMALL = '0'; VICTORY_TABLED_REREAD = '1'
     VICTORY_QUEUE_HOST_TEXTURES = '0'
     # Textures picked by index that the title fills after their upload: looked at in every 64 KiB block, and
