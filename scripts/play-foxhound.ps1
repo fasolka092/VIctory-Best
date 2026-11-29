@@ -102,6 +102,9 @@ $settings = @{
     # only unmapped ones while the PC has under 8 GB free, which on a 32 GB PC is all the time: the card filled to
     # 16.7 of 14.9 GB, 79 % of the room checks said no room, new textures waited grey or black, 2026-11-29)
     VICTORY_HOST_TEXTURE_SWEEP = '0'
+    # A texture whose copy was let go and wanted again within 30 s (bushes a cutscene cuts back to) is kept for
+    # 2 minutes: each time it went, its slots showed nothing until it was uploaded again (black flicker)
+    VICTORY_TEXTURE_HOT_MS = '120000'
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
