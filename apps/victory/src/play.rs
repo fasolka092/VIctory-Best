@@ -101,6 +101,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // (some were never made: black) (as the launcher)
     ("VICTORY_KEEP_SHOWN", "2"),
     ("VICTORY_WAIT_AGAIN", "1"),
+    // The card's rule decides which idle host copies of textures go (the
+    // PC's rule keeps every mapped one while under 8 GB of the PC is free:
+    // the card filled up and new textures waited) (as the launcher)
+    ("VICTORY_HOST_TEXTURE_SWEEP", "0"),
     // Descriptor heaps' records
     ("VICTORY_HEAP_SYNC_FIRST", "1"),
     ("VICTORY_SYNC_IN_PLACE", "1"),

@@ -98,6 +98,10 @@ $settings = @{
     VICTORY_KEEP_SHOWN = '2'
     # A texture whose slot is asked for again while it waits for its host copy gets it (some were never made: black)
     VICTORY_WAIT_AGAIN = '1'
+    # The card's rule decides which idle host copies of textures go, not the PC's (VICTORY_HOST_TEXTURE_SWEEP takes
+    # only unmapped ones while the PC has under 8 GB free, which on a 32 GB PC is all the time: the card filled to
+    # 16.7 of 14.9 GB, 79 % of the room checks said no room, new textures waited grey or black, 2026-11-29)
+    VICTORY_HOST_TEXTURE_SWEEP = '0'
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
