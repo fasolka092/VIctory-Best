@@ -1681,6 +1681,40 @@ fn an_lds_subtraction_takes_the_data_off_and_runs_on_the_card() {
         });
     }
 }
+/// `v_sub_nc_u32 v, 0, v` and then `ds_add_u32` / `ds_add_rtn_u32` of it, as
+/// the title's weather particles (`weatherParticle:CS_BeginUpdate`) take a
+/// count off LDS: the card's compiler refuses an atomic addition of negated
+/// data on LDS as it does a subtraction (E_OUTOFMEMORY at pipeline creation,
+/// in every run, 2026-11-29), so this is the subtraction's compare-exchange
+/// loop. LDS[0] = a, then the addition of -b: a - b, wrapping; the old value
+/// (a) back with `_rtn`.
+#[test]
+fn an_lds_addition_of_negated_data_runs_on_the_card() {
+    const DS_ADD_U32: u8 = 0x00;
+    const DS_ADD_RTN_U32: u8 = 0x20;
+    let cases = [[10u32, 3, 0, 0], [3, 10, 0, 0], [0, 1, 0, 0], [0x8000_0000, 0xFFFF_FFFF, 0, 0]];
+    for (op, name, returns_old) in [
+        (DS_ADD_U32, "ds_add_u32", false),
+        (DS_ADD_RTN_U32, "ds_add_rtn_u32", false),
+        (DS_ADD_RTN_U32, "ds_add_rtn_u32 (old value)", true),
+    ] {
+        let mut body = vec![vop1(0x001, 5, 0x80)]; // v5 = 0
+        body.extend(ds(DS_WRITE_B32, 0, 5, 1)); // LDS[0] = v1 (a)
+        body.push(vop2(0x26, 2, 0x80, 2)); // v_sub_nc_u32 v2, 0, v2 (-b)
+        if returns_old {
+            body.extend(ds(op, 0, 5, 2)); // v0 = old; LDS[0] += v2
+        } else {
+            body.extend(ds(op, 3, 5, 2)); // LDS[0] += v2; old into v3 (rtn)
+            body.extend(ds(DS_READ_B32, 0, 5, 0)); // v0 = LDS[0]
+        }
+        // (one thread with LDS: WaveSize(32), which WARP refuses: hardware only)
+        let shader = build_cs(&body, 1, 512);
+        run_cases_on(&shader, &cases, &[("hardware", false)], |backend, _, inp, got| {
+            let want = if returns_old { inp[0] } else { inp[0].wrapping_sub(inp[1]) };
+            assert_eq!(got, want, "{backend}: {name} of -{:#x} to {:#x} gave {got:#x}", inp[1], inp[0]);
+        });
+    }
+}
 /// A subtraction on a buffer (a UAV, not LDS) is an atomic addition of the
 /// negated data, as DXC writes `InterlockedAdd(x, -b)`, and unlike on LDS (see
 /// the test above) the card takes it: the program has a pipeline, and the

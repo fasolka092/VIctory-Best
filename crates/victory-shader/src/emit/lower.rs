@@ -6598,12 +6598,20 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // An addition of negated data (the console's `v_sub_nc_u32 v, 0, v`
+        // then `ds_add_rtn_u32`) is refused on LDS as a subtraction is: the
+        // same compare-exchange loop, taking off what was negated.
+        let negated = match rmw {
+            Some(Rmw::Add) => self.s.m.negation_of(v0),
+            _ => None,
+        };
         let at = self.begin_guarded(guard);
-        let r = match rmw {
-            None if op == "sub_u32" => self.lds_sub(p, v0),
-            Some(op) => self.s.m.atomic(self.cur, op, p, v0),
+        let r = match (rmw, negated) {
+            (None, _) if op == "sub_u32" => self.lds_sub(p, v0),
+            (Some(Rmw::Add), Some(x)) => self.lds_sub(p, x),
+            (Some(op), _) => self.s.m.atomic(self.cur, op, p, v0),
             // Compare with data0, store data1.
-            None => self
+            (None, _) => self
                 .s
                 .m
                 .cmpxchg(self.cur, p, v0, v1.ok_or("an LDS compare")?),
