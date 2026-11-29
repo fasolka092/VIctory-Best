@@ -26,6 +26,35 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// The fewest pipelines an earlier run's list must hold for `preload` to warm
+/// only those (`VICTORY_PRELOAD_USED_MIN`). A run that reached the world
+/// leaves 2,000 to 4,000; one that ended at the menu or crashed at the start
+/// leaves a few, and warming only those left every other pipeline to be made
+/// while playing (v2026.11.29.01 to .04: "1 to make" of 60,672, discussion
+/// #3156).
+const USED_LIST_MIN: usize = 1000;
+
+fn used_list_min() -> usize {
+    std::env::var("VICTORY_PRELOAD_USED_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(USED_LIST_MIN)
+}
+
+fn used_list_has_pipelines(list: &str, at_least: usize) -> bool {
+    list.lines().filter(|line| !line.trim().is_empty()).take(at_least.max(1)).count() >= at_least.max(1)
+}
+
+/// Whether an earlier run left enough pipelines for `preload` to select by
+/// default ([`USED_LIST_MIN`]). A missing list is normal before the first
+/// run; other read errors are not silently turned into an expensive
+/// all-pipeline warm-up.
+pub fn used_pipelines_recorded() -> Result<bool> {
+    let file = folder()?.join("early-pipelines.txt");
+    match std::fs::read_to_string(&file) {
+        Ok(list) => Ok(used_list_has_pipelines(&list, used_list_min())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+    }
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
@@ -284,4 +313,23 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn used_list_ignores_empty_lines() {
+        assert!(!super::used_list_has_pipelines("", 1));
+        assert!(!super::used_list_has_pipelines("  \n\t\n", 1));
+        assert!(super::used_list_has_pipelines("0123456789abcdef\n", 1));
+        assert!(super::used_list_has_pipelines("\n  \n0123456789abcdef", 1));
+    }
+
+    #[test]
+    fn a_short_used_list_does_not_replace_the_full_warm_up() {
+        let line = "0123456789abcdef\n";
+        assert!(!super::used_list_has_pipelines(line, super::USED_LIST_MIN));
+        assert!(!super::used_list_has_pipelines(&line.repeat(super::USED_LIST_MIN - 1), super::USED_LIST_MIN));
+        assert!(super::used_list_has_pipelines(&line.repeat(super::USED_LIST_MIN), super::USED_LIST_MIN));
+    }
 }
