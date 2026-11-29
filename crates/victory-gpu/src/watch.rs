@@ -1203,6 +1203,28 @@ static PUBLISHED: Bits = Bits::new();
 /// no view.
 static PROTECTED: Bits = Bits::new();
 
+/// Blocks a thread's stack pointer was in (and the ones beside them) when
+/// it faulted: never guarded ([`Guards::left_alone`], `VICTORY_GUARD_STACKS=0`:
+/// guarded as any other). The title runs tasks on stacks of its own in its
+/// memory, and a window of title memory a copy guards can take one in: once
+/// a block is made read-only under a task running on it, the task's next
+/// push faults, and the system cannot even write the exception's record on
+/// that stack (or our handler's next call faults): the process went with
+/// nothing told (2026-11-29, an access violation 8 bytes under the stack
+/// pointer, in KERNELBASE under the write handler, 7.3 KiB from the top of
+/// a stack at 0xdd5400000). A task that wrote guarded memory before (most
+/// do) has its stack noted here first.
+static STACKS: Bits = Bits::new();
+
+/// Whether [`STACKS`] are left alone.
+fn stacks_left_alone() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GUARD_STACKS").is_none_or(|v| v != "0"))
+}
+
+/// Blocks [`Guards::left_alone`] passed over for being in [`STACKS`].
+static STACK_SKIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The blocks the title's bytes were put in beside their guards
 /// ([`put_beside`]) and that no asking has told as written since. Such a
 /// block is as it was else: read-only, clean, and an asking that finds its
@@ -1911,6 +1933,17 @@ struct Guards {
 
 impl Guards {
     fn left_alone(&self, block: usize) -> bool {
+        if stacks_left_alone() && STACKS.any(block, block + 1) {
+            let n = STACK_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::info!(
+                    n,
+                    block = format_args!("{:#x}", block * BLOCK),
+                    "blocks left unguarded as a thread's stack lies in them, so far"
+                );
+            }
+            return true;
+        }
         self.kernel.iter().chain(&self.changing).any(|&(first, last)| (first..last).contains(&block))
     }
 
@@ -3288,6 +3321,15 @@ pub(crate) fn install() {
         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
         // SAFETY: as above.
         let context = unsafe { (*info).ContextRecord };
+        // The faulting thread's stack: never guarded from here on ([`STACKS`]).
+        // (Atomic bits alone here: no call, no lock, no log.)
+        if stacks_left_alone() {
+            // SAFETY: the context the system passes.
+            let sp = unsafe { (*context).Rsp } as usize / BLOCK;
+            for block in sp.saturating_sub(1)..=sp + 1 {
+                STACKS.set(block);
+            }
+        }
         let fail = move |exit: usize| {
             // SAFETY: the context the system passes, to go on from.
             unsafe { (*context).Rip = exit as u64 };
