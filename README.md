@@ -17,7 +17,8 @@
 VIctory-Best runs an Xbox Series title natively on Windows from files **you** supply: it loads the console
 build, provides the system services it calls, and translates its GPU work and native shader code to Direct3D 12.
 It is a fork of [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (the *foxhound* line of
-[VIctory](https://github.com/Marvisak/VIctory)) with fixes and features tested on an RTX 50-series card.
+[VIctory](https://github.com/Marvisak/VIctory)), brought up to its 2026-11-28 batch of community fixes, with fixes
+and features tested on an RTX 50-series card. It is tuned for the **Series X profile with native 1440p output**.
 
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
 > title. This project is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
@@ -36,17 +37,31 @@ It is a fork of [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDI
 | 🟩 | **Native 16-bit buffer stores** | Shader Model 6.2 16-bit stores instead of pairs of atomics |
 | 🟩 | **mimalloc** in release builds | the submitting thread spent 6 % of its time in the system heap, now about 1 % |
 | 🟩 | **`VICTORY_DISASM_MATCH`** | diagnostics: the native code of chosen shader containers |
+| 🟩 | **Textures checked in every 64 KiB block, for as long as shown** (`VICTORY_DENSE_PRINT`, `VICTORY_RECHECK_FOREVER`) | the title fills some textures after their upload: patches of other textures' blocks on shirts, faces and caps |
+| 🟩 | **Textures that waited for ever get made** (`VICTORY_WAIT_AGAIN`) | hundreds of textures read by index alone never got a copy on the card: black, or nothing for leaves and smoke |
+| 🟩 | **A slot keeps its old texture while the new one uploads** (`VICTORY_KEEP_SHOWN=2`) | no black frame when the title swaps a texture |
+| 🟩 | **The card's rule decides which idle textures go** (`VICTORY_HOST_TEXTURE_SWEEP=0`) | on a 32 GB PC the PC's rule kept every texture: the card filled past its budget and new textures waited (grey smoke, black ground, untextured people) |
+| 🟩 | **Textures wanted again soon are kept** (`VICTORY_TEXTURE_HOT_MS`) | bushes a cutscene cuts back to went and came back over and over: black flicker |
+| 🟩 | **Texture slot eviction off** (`VICTORY_SLOT_EVICT=0`) | on a card the texture queue fills, it ran all the time and slots let go read black |
+| 🟩 | **Pipelines refused for want of memory are made again** | the weather particles' first program was refused once and no rain ran for the session |
+| 🟩 | **Write guards keep off thread stacks** | a block guarded under a task running on it took the process down with nothing logged |
+| 🟩 | **The present no longer locks itself** | a hang when the two-plane composer could not be made |
+| 🟩 | **`victory.exe play` (a double click) has the launcher's settings** | the built-in start lacked the texture fixes |
 
 ## Measured
 
 One PC: Windows 11, Ryzen 7 9800X3D, 32 GB RAM, **GeForce RTX 5070 Ti 16 GB**; Xbox Series build v1.0.2.1 of the
-title, Series X profile, 2560x1440 output, DLSS Quality, release build, the opening scenes.
+title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 
 | | Frame rate |
 |---|---|
-| Without ray tracing | 31-35 fps on average, 38-41 in open areas |
-| DLSS Frame Generation 2x | about 65 fps shown (32-34 rendered) |
+| Without ray tracing, the console's 30 fps cap (`VICTORY_FRAME_INTERVAL_MS=33.333`), opening scenes | **30 fps steady**: median frame 33.3 ms, p99 34.3 ms, 0.05 % of frames over 100 ms (6 minutes, 2026-11-29) |
+| Without ray tracing, open world | 20-30 fps by the scene (7,000-12,000 draws a frame) |
+| DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
 | Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
+
+The first run after an update makes thousands of GPU pipelines anew and stutters; `victory.exe preload` (or the
+launcher's `-Preload`) makes them ahead.
 
 The game window must be the window in front: a window in the background was held at about 14 fps (Present
 waits) by the system or the driver, not by the layer.
@@ -96,6 +111,7 @@ Diagnostics build (frame timelines, captures, GPU timing):
 | `-FrameGen` / `-FrameGenX 3` | DLSS Frame Generation, 2 to 6 frames shown per frame rendered |
 | `-Dlss off\|dlaa\|quality\|balanced\|performance` | DLSS Super Resolution mode |
 | `-SeriesS` | Series S profile: lower resolution, faster |
+| `-More @{VICTORY_FRAME_INTERVAL_MS='33.333'}` | a steady 30 fps cap with the title's own 30 fps timing, as the console (recommended) |
 | `-More @{VICTORY_FRAME_INTERVAL_MS='25'}` | the title's own 40 fps mode: its game time follows the real frame time up to 40 fps (at its stock 30 setting it counts at least 1/30 s per frame) |
 | `-More @{VICTORY_BVH_BUILDER='1'; VICTORY_RT_LITE='1'}` | ray tracing, lite mode |
 | `-More @{VICTORY_BVH_BUILDER='1'}` | ray tracing, all of it (slowest) |
@@ -109,7 +125,9 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
   place. A hardware (DXR) path is not there yet.
 - The layer's own CPU work per frame (keeping the title's memory and the GPU's in step) sets the frame rate; the
   GPU is idle for part of each frame.
-- Two `indirect` unit tests fail on this tree (also on VIctory-NVIDIA without these changes).
+- Red specks on some characters' clothes (police uniforms); now and then a black texture.
+- A face in a cutscene may still show coloured blocks in some runs.
+- The title takes nearly all of a 32 GB PC's memory.
 
 ## How it works
 
