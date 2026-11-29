@@ -43,7 +43,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The card's rule decides which idle textures go** (`VICTORY_HOST_TEXTURE_SWEEP=0`) | on a 32 GB PC the PC's rule kept every texture: the card filled past its budget and new textures waited (grey smoke, black ground, untextured people) |
 | 🟩 | **Textures wanted again soon are kept** (`VICTORY_TEXTURE_HOT_MS`) | bushes a cutscene cuts back to went and came back over and over: black flicker |
 | 🟩 | **Texture slot eviction off** (`VICTORY_SLOT_EVICT=0`) | on a card the texture queue fills, it ran all the time and slots let go read black |
-| 🟩 | **Pipelines refused for want of memory are made again** | the weather particles' first program was refused once and no rain ran for the session |
+| 🟩 | **The weather particles' program runs** (an LDS atomic addition of negated data as a compare-exchange loop) | the card's compiler refused it with "out of memory" in every run, so the weather particles never updated; now every program of the title has its pipeline |
 | 🟩 | **Write guards keep off thread stacks** | a block guarded under a task running on it took the process down with nothing logged |
 | 🟩 | **The present no longer locks itself** | a hang when the two-plane composer could not be made |
 | 🟩 | **`victory.exe play` (a double click) has the launcher's settings** | the built-in start lacked the texture fixes |
