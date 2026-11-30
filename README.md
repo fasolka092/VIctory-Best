@@ -51,6 +51,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The texture pass takes 8 ms of a frame** (`VICTORY_TEXSPK_PASS_MS=8`, as `victory.exe play`) | with commit to spare, textures arrive in time without lengthening busy frames |
 | 🟩 | **Indirect mesh dispatches of X alone run as (X, 1, 1)**, as the console reads them (VIctory-NVIDIA `216bca96` by invismann) | the terrain's tessellation asks for (X, 0, 0), which D3D12 runs as nothing: the near ground was black (sand and dirt on the islands). Outdoors 35-55 such dispatches a frame on average, up to 151 |
 | 🟩 | **BC7 textures streamed through DirectStorage decoded as Microsoft's decoder does** (the BCPack dictionary's indices, VIctory-NVIDIA `f9de61c5`) | every index of a dictionary entry sat one pixel off, and every block predicted from such a block was wrong too: 73 % of the BC7 blocks the title streams (14.3 million of 19.5 million in a 6-minute run) |
+| 🟩 | **The water near local lights is lit** (the shader translator keeps a skip around a loop that, with no lane left, would never end: it now follows VCC) | dark squares on the water near boats, bridges and the packages' lights: the tiles near a light got no output and kept an older frame's |
 
 ## Measured
 
@@ -138,8 +139,8 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
 - In cutscenes a model may show white for 2-4 seconds before its textures arrive on a 32 GB PC with Windows' own page
   file (see Set up, step 4); in crowded shots (the beach) it may still take a second or two.
 - The black ground up close is fixed (2026-11-30); a black texture elsewhere now and then is not ruled out yet.
-- For a moment at some camera cuts, and behind the boat in fast turns, blocks of an older picture lie over the screen
-  (likely the title's motion blur; not checked yet).
+- For a moment at some camera cuts, blocks of an older picture lie over the screen (likely the title's motion blur; not
+  checked yet).
 - A face in a cutscene may still show coloured blocks in some runs.
 - The title takes nearly all of a 32 GB PC's memory.
 
