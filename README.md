@@ -50,6 +50,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **A NaN pixel colour is written as it is** (the HDR range clamp gave it the largest value) | bright red specks all over dark police uniforms and shirts (upstream issue #2057) |
 | 🟩 | **The texture pass takes 8 ms of a frame** (`VICTORY_TEXSPK_PASS_MS=8`, as `victory.exe play`) | with commit to spare, textures arrive in time without lengthening busy frames |
 | 🟩 | **Indirect mesh dispatches of X alone run as (X, 1, 1)**, as the console reads them (VIctory-NVIDIA `216bca96` by invismann) | the terrain's tessellation asks for (X, 0, 0), which D3D12 runs as nothing: the near ground was black (sand and dirt on the islands). Outdoors 35-55 such dispatches a frame on average, up to 151 |
+| 🟩 | **BC7 textures streamed through DirectStorage decoded as Microsoft's decoder does** (the BCPack dictionary's indices, VIctory-NVIDIA `f9de61c5`) | every index of a dictionary entry sat one pixel off, and every block predicted from such a block was wrong too: 73 % of the BC7 blocks the title streams (14.3 million of 19.5 million in a 6-minute run) |
 
 ## Measured
 
@@ -58,7 +59,7 @@ title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 
 | | Frame rate |
 |---|---|
-| Without ray tracing, the console's 30 fps cap (`VICTORY_FRAME_INTERVAL_MS=33.333`), opening scenes | **30 fps steady**: median frame 33.3 ms, p99 35.7 ms, 0.10 % of frames over 100 ms (6 minutes, 2026-11-30) |
+| Without ray tracing, the console's 30 fps cap (`VICTORY_FRAME_INTERVAL_MS=33.333`), opening scenes | **30 fps steady**: median frame 33.3 ms, p99 34.1 ms, 0.03 % of frames over 100 ms (6 minutes, 2026-11-30) |
 | Without ray tracing, open world | 20-30 fps by the scene (7,000-12,000 draws a frame) |
 | DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
 | Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
@@ -137,6 +138,8 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
 - In cutscenes a model may show white for 2-4 seconds before its textures arrive on a 32 GB PC with Windows' own page
   file (see Set up, step 4); in crowded shots (the beach) it may still take a second or two.
 - The black ground up close is fixed (2026-11-30); a black texture elsewhere now and then is not ruled out yet.
+- For a moment at some camera cuts, and behind the boat in fast turns, blocks of an older picture lie over the screen
+  (likely the title's motion blur; not checked yet).
 - A face in a cutscene may still show coloured blocks in some runs.
 - The title takes nearly all of a 32 GB PC's memory.
 
