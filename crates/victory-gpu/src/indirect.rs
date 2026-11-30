@@ -78,6 +78,7 @@ groupshared uint costs[64];
 groupshared uint fits[64];
 groupshared uint largest_asked;
 groupshared uint all_asked;
+groupshared uint x_alone;
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
@@ -93,11 +94,13 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint dst_at = id.x * stride;
     uint cost = 0;
     uint asked = 0;
+    bool only_x = false;
     uint2 draw_counts = uint2(0, 0);
     uint3 groups = uint3(0, 0, 0);
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        x_alone = 0;
     }
     if (active && kind <= 1) {
         // Draws: vertex or index count, then instances.
@@ -128,8 +131,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         groups = g;
     } else if (active) {
         // The console supplies only X for mesh dispatches. Unfilled slots can have X above 65535.
+        // The terrain's tessellation writes (X, 0, 0), which D3D12 runs as
+        // no groups at all: the near ground in depth, black in the G-buffer.
         uint x = src_args.Load(src_at);
+        uint2 yz = src_args.Load2(src_at + 4);
         if (x <= 65535u) {
+            only_x = x > 0 && (yz.x == 0 || yz.y == 0);
             asked = x;
             cost = x * 128u;
             groups = uint3(x, 1u, 1u);
@@ -139,11 +146,14 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     GroupMemoryBarrierWithGroupSync();
     if (active && kind > 2) {
         // Diagnostics, in the budget buffer's next words (below): the
-        // largest group count a mesh record asked for, and the groups
-        // asked in all.
+        // largest group count a mesh record asked for, the groups
+        // asked in all, and the records with a Y or Z of 0.
         uint was;
         InterlockedMax(largest_asked, asked, was);
         InterlockedAdd(all_asked, min(asked, 1u << 24), was);
+        if (only_x) {
+            InterlockedAdd(x_alone, 1, was);
+        }
     }
     // The group's own records: none for a group past a count buffer's
     // count (an execution may ask for thousands and count a few), which
@@ -201,6 +211,9 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
+        if (x_alone > 0) {
+            budget.InterlockedAdd(20, x_alone, was);
+        }
     }
     if (!active) {
         return;
@@ -2342,10 +2355,11 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             }
             warp.submit_and_wait();
             // SAFETY: the work is done; mapped buffers.
-            let (spent, largest, out) = unsafe {
+            let (spent, largest, x_alone, out) = unsafe {
                 (
                     (budget_ptr as *const u32).read_volatile(),
                     (budget_ptr as *const u32).add(1).read_volatile(),
+                    (budget_ptr as *const u32).add(5).read_volatile(),
                     std::slice::from_raw_parts(readback_ptr.cast::<u32>().cast_const(), total / 4).to_vec(),
                 )
             };
@@ -2361,6 +2375,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             }
             assert_eq!(spent, charged_filled, "unfilled slots charge nothing");
             assert_eq!(largest, 1593, "and are not counted as asked for");
+            // (1593, 0, 0) and (519, all ones, 0): X alone, which D3D12 would run as nothing.
+            assert_eq!(x_alone, 2, "the records of X alone are counted, ahead {ahead}");
         }
     }
 
