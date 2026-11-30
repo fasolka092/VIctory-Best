@@ -28,6 +28,20 @@ impl std::error::Error for Error {}
 const MODELS: usize = 128;
 const BUCKETS: usize = 9;
 const HISTORY: usize = 256;
+
+/// BC7 streams decoded, their blocks, the blocks whose indices came from a
+/// dictionary entry, and those whose indices depend on such an entry (taken
+/// from it, or predicted from a block that does): the blocks the reading
+/// `bc7_dictionary_indices_line_up` pins changes, as the old reading had them
+/// one pixel off. Since the counts were last taken ([`take_bc7_counts`]).
+static BC7_COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The BC7 counts since the last call: streams, blocks, blocks with indices
+/// from the dictionary, blocks whose indices depend on the dictionary.
+pub fn take_bc7_counts() -> [u64; 4] {
+    BC7_COUNTS.each_ref().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
 const DICTIONARY: usize = 255;
 /// rANS: decode while the state is above this, read while below.
 const LOW: u32 = 1 << 24;
@@ -774,8 +788,20 @@ fn bc7<'a>(
 ) -> Result<(), Error> {
     let mut history = vec![(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
     let zero = (Bc7Ep::default(), Bc7Ix::default());
+    let (mut blocks, mut from_dictionary, mut depending) = (0u64, 0u64, 0u64);
+    // Whether each block of the history has indices that depend on the dictionary.
+    let mut on_dictionary = [false; HISTORY];
     for (i, (s, block)) in records.zip(out).enumerate() {
         let (ep_ref, ix_ref) = references(s, true);
+        let depends = match ix_ref {
+            0 => false,
+            r if r <= i => on_dictionary[(i - r) % HISTORY],
+            _ => true,
+        };
+        on_dictionary[i % HISTORY] = depends;
+        blocks += 1;
+        from_dictionary += u64::from(ix_ref > i);
+        depending += u64::from(depends);
         let ctrl = t.ctrl7[usize::from(s[31] & 15) << 5 | usize::from(s[30] & 31)];
         if ctrl == 0 {
             return Err(Error("unused BC7 control code"));
@@ -853,6 +879,9 @@ fn bc7<'a>(
         }
         history[i % HISTORY] = (ep, ix);
         bc7_pack(&ep, &ix, prec, block);
+    }
+    for (count, n) in BC7_COUNTS.iter().zip([1, blocks, from_dictionary, depending]) {
+        count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }

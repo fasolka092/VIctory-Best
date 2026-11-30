@@ -945,6 +945,15 @@ impl Lanes {
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
             );
+            let [streams, blocks, from_dictionary, depending] = bcpack::take_bc7_counts();
+            if streams > 0 {
+                tracing::info!(
+                    "BCPack BC7 in the last {:.1} s: {streams} streams, {blocks} blocks; {depending} of them with \
+                     indices that depend on the dictionary ({from_dictionary} taken from it, the rest predicted from \
+                     those), read as Microsoft's decoder reads it",
+                    elapsed.as_secs_f64()
+                );
+            }
             self.done = Default::default();
             self.bcpack = Default::default();
             self.since = None;
