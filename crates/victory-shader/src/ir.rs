@@ -850,10 +850,18 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     // tile none of whose lanes took the long path ended at the bound and its 64 pixels got no
     // output: 59 of 3,364 water tiles in one frame, most along the horizon, other ones each
     // frame (dark tiles that flicker).
+    // And in `_Tiled_LocalLights` (6f225b641c5b0708, the tiles near a local light; a frame of a
+    // boat ride under a bridge, RTX 5070 Ti): the skip at 0x2ea4 around its loop over the light
+    // words (0x2f50-0x48c4), which ends on `v_cmp_eq_u32 vcc, s80, v99` and `s_cbranch_vccz`.
+    // With no lane left VCC holds no lane and it turns for ever, but an inner loop over the
+    // lights ends on a compare of scalars that is not known, so no chain of decided branches
+    // came back to where it was. 12 of the 16 tiles the frame gave the program, all of them
+    // water, got no output and kept an older frame's: dark squares on the water near boats,
+    // bridges and the packages' lights.
     // Followed here: what is known with EXEC empty where the region starts (masks saved from
-    // it and narrowed from it are empty, SCC of such a narrowing is clear), along the branches
-    // that decides; a chain of decided branches that comes back to where it was, knowing the
-    // same, never ends.
+    // it and narrowed from it are empty, SCC of such a narrowing is clear, a compare's mask holds
+    // no lane), along the branches that decides; a chain of decided branches that comes back to
+    // where it was, knowing the same, never ends, and neither does a region with no way out.
     let stalls = |b: usize, target: usize, first: usize, inside: &[bool]| -> bool {
         use std::collections::{BTreeMap, BTreeSet};
         // (dwords known to hold no lane, SCC values known)
@@ -865,6 +873,15 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             let mut dwords = inst.reads.iter().filter(|r| exec(r)).peekable();
             dwords.peek().is_some() && dwords.all(|r| facts.0.contains(&r.1))
         };
+        // VCC, as a branch on it reads it, known to hold no lane.
+        let no_vcc = |inst: &Inst, facts: &Facts| {
+            let mut dwords = inst
+                .reads
+                .iter()
+                .filter(|r| matches!(r.0, Reg::S(c) if c == VCC || c == VCC + 1))
+                .peekable();
+            dwords.peek().is_some() && dwords.all(|r| facts.0.contains(&r.1))
+        };
         let Some(branch) = p.blocks[b].insts.last() else {
             return false;
         };
@@ -874,8 +891,8 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             return false;
         }
         // The states after (block, from, facts): one if the block's exit is decided (none if
-        // it leaves the region), else each way on.
-        let step = |(x, from, mut facts): State| -> (bool, Vec<State>) {
+        // it leaves the region), else each way on; and whether a way leaves the region.
+        let step = |(x, from, mut facts): State| -> (bool, Vec<State>, bool) {
             let block = &p.blocks[x];
             let at = block.preds.iter().position(|&q| q == from);
             let merged: Vec<(Value, bool, Option<bool>)> = block
@@ -929,18 +946,27 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                     scc = narrows.then_some(false);
                 } else if none && name.starts_with("v_cmpx") {
                     empty.fill(true);
+                } else if none && name.starts_with("v_cmp_") {
+                    // A compare with no lane left sets no lane's bit of the mask it writes (VCC
+                    // or the scalar pair it names): the lowering computes it as a ballot.
+                    for (e, w) in empty.iter_mut().zip(&inst.writes) {
+                        *e = matches!(w.0, Reg::S(_));
+                    }
                 }
                 for (e, w) in empty.into_iter().zip(&inst.writes) {
                     set(&mut facts, w.1, e, if w.0 == Reg::Scc { scc } else { None });
                 }
             }
             let on = |t: usize, facts: Facts| (t != target && inside[t]).then_some((t, x, facts));
+            let out = |t: usize| t == target || !inside[t];
             match block.exit {
-                Exit::Jump(t) => (true, on(t, facts).into_iter().collect()),
+                Exit::Jump(t) => (true, on(t, facts).into_iter().collect(), out(t)),
                 Exit::Branch { taken, not_taken } => {
                     let decided = block.insts.last().and_then(|last| match last.name() {
                         "s_cbranch_execz" => none_left(last, &facts).then_some(taken),
                         "s_cbranch_execnz" => none_left(last, &facts).then_some(not_taken),
+                        "s_cbranch_vccz" => no_vcc(last, &facts).then_some(taken),
+                        "s_cbranch_vccnz" => no_vcc(last, &facts).then_some(not_taken),
                         name @ ("s_cbranch_scc0" | "s_cbranch_scc1") => last
                             .read(Reg::Scc)
                             .and_then(|v| facts.1.get(&v))
@@ -948,18 +974,21 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                         _ => None,
                     });
                     match decided {
-                        Some(t) => (true, on(t, facts).into_iter().collect()),
+                        Some(t) => (true, on(t, facts).into_iter().collect(), out(t)),
                         None => (
                             false,
                             on(taken, facts.clone()).into_iter().chain(on(not_taken, facts)).collect(),
+                            out(taken) || out(not_taken),
                         ),
                     }
                 }
-                Exit::End | Exit::Indirect => (false, Vec::new()),
+                Exit::End | Exit::Indirect => (false, Vec::new(), true),
             }
         };
         let mut seen: HashSet<State> = HashSet::new();
         let mut work = vec![(first, b, facts)];
+        // Whether some way followed leaves the region (or ends the program).
+        let mut left = false;
         // (states followed in all; past that the region is taken not to stall, as before)
         let mut budget = 20_000u32;
         while let Some(start) = work.pop() {
@@ -973,7 +1002,8 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 if budget == 0 {
                     return false;
                 }
-                let (decided, next) = step(at);
+                let (decided, next, leaves) = step(at);
+                left |= leaves;
                 if !decided {
                     work.extend(next);
                     break;
@@ -991,7 +1021,10 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 at = next;
             }
         }
-        false
+        // Every way followed with no lane left stays in the region: it is never left (a loop
+        // whose exit is a compare's VCC, which holds no lane then, around an inner loop whose
+        // own exit is not decided: `CS_TransmissionVolumetrics_Tiled_LocalLights`, below).
+        !left
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
@@ -1946,6 +1979,35 @@ mod tests {
         let idle = skip(&[SET, USE], &[0xBEFE_0406, 0xBEFE_040C, 0x7E04_0200]);
         assert!(without_skips(&idle, false).is_none());
         assert_eq!(skips(&without_skips(&idle, true).expect("left out")), 0);
+    }
+
+    /// A skip stays around a loop that ends on a compare's VCC when an inner loop's own exit
+    /// is a compare of scalars that is not known: with no lane left the compare holds no lane,
+    /// so `s_cbranch_vccz` turns for ever (`CS_TransmissionVolumetrics_Tiled_LocalLights`, its
+    /// loop over the light words). The same loop ending on `s_cbranch_vccnz` is left with no
+    /// lane, and its skip goes.
+    #[test]
+    fn a_skip_stays_around_a_loop_whose_compare_never_ends_it_with_no_lane() {
+        let body = |outer_back: u32| {
+            [
+                0x8008_8108,              // s_add_u32 s8, s8, 1 (the outer loop's head)
+                0x8009_8109,              // s_add_u32 s9, s9, 1 (the inner loop's head)
+                0xBF06_0A09,              // s_cmp_eq_u32 s9, s10
+                0xBF84_FFFD,              // s_cbranch_scc0 the inner head
+                0x7D84_0208,              // v_cmp_eq_u32 vcc, s8, v1
+                outer_back | 0x0000_FFFA, // s_cbranch_vcc(n)z the outer head
+            ]
+        };
+        const VCCZ: u32 = 0xBF86_0000;
+        const VCCNZ: u32 = 0xBF87_0000;
+        let forever = skip(&body(VCCZ), &[]);
+        assert_eq!(skips(&forever), 1);
+        assert!(
+            without_skips(&forever, true).is_none(),
+            "no lane, VCC empty: the loop never ends"
+        );
+        let ends = skip(&body(VCCNZ), &[]);
+        assert_eq!(skips(&without_skips(&ends, true).expect("left out")), 0);
     }
 
     #[test]
