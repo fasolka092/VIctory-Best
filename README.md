@@ -54,6 +54,8 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The water near local lights is lit** (the shader translator keeps a skip around a loop that, with no lane left, would never end: it now follows VCC) | dark squares on the water near boats, bridges and the packages' lights: the tiles near a light got no output and kept an older frame's |
 | 🟩 | **A long stall no longer ends the game** (the title's own watchdog is told to quit; VIctory-NVIDIA `aee4c45a` by icdmkg2) | after 30 s without a frame (loading, or making shaders on a slower PC) the title wrote to address 0 and closed (`+0x23cf683`) |
 | 🟩 | **Lite version** (`victory-lite.exe`, or `victory.exe play --lite`) | for 16 GB of RAM and 4-8 GB cards: the Series S profile at 30 fps, see [Lite version](#lite-version-16-gb-of-ram-4-8-gb-cards) |
+| 🟩 | **The first start of each new version makes every shader before the game, by itself** (VIctory-NVIDIA `866b068c` by igoroliveiradevv and `9d07ae5f` by Yumaste; here on every first start, not only with frame generation) | a shader made for the first time in play stops the picture, and past 30 s the title ends itself; until now only F1 > PRELOAD SHADERS made them ahead |
+| 🟩 | **A warning at the start when RAM and page file are too small**, and the shader-model check asks the card the game runs on (VIctory-NVIDIA `f5dbdcb0` by kp, from foxhound by readmet3xt-lab) | when Windows runs out of memory the title stops; on laptops Windows' first GPU is often the integrated one, whose answer could stop a start the RTX card would run |
 
 ## Measured
 
@@ -67,8 +69,11 @@ title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 | DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
 | Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
 
-The first run after an update makes thousands of GPU pipelines anew and stutters; `victory.exe preload` (or the
-launcher's `-Preload`) makes them ahead.
+The first start of each new `victory.exe` makes every shader before the game, by itself: 0.9 min on the PC above with
+nothing made yet; longer on a slower CPU, and after an update, when the pipelines of earlier runs are made again.
+Closing the window keeps what is done, and the next start goes on from there. Without it:
+`victory.exe play --set VICTORY_AUTO_PRELOAD=0`. The game's own pipelines still make the first minutes stutter a
+little.
 
 The game window must be the window in front: a window in the background was held at about 14 fps (Present
 waits) by the system or the driver, not by the layer.
@@ -95,14 +100,17 @@ game ran out of memory or stopped in missions and gunfights.
   its own.
 - Everything else, every fix in the table above, is the full version's.
 
-**On a 16 GB PC, before you play**
+**On a 16 GB PC**
 
-1. **A page file:** System Properties > Advanced > Performance > Settings > Advanced > Virtual memory: a page file
-   of 32-48 GB on an SSD with that much room (or Windows managing it, with that much room free), then restart.
-   Without it the game runs out of memory, whatever the settings.
+1. **A page file**, the one step it cannot take for you (it needs an administrator and a restart of Windows):
+   System Properties > Advanced > Performance > Settings > Advanced > Virtual memory: a page file of **at least
+   36 GB** on an SSD with that much room (RAM and page file together 52 GB or more), or "Automatically manage" with
+   that much room free; then restart. Without it the game runs out of memory, whatever the settings. Each start
+   checks it and says so in its window, with what to click.
 2. **Close other programs**, the web browser above all.
-3. **Make the shaders ahead, once:** F1 > PRELOAD SHADERS (the game restarts), or `victory-lite.exe play --preload`. A shader the game
-   makes for the first time in the middle of a mission stops the picture for a while.
+3. **The shaders are made by itself**, at the first start of each version, before the game: a few minutes on a
+   laptop CPU (closing the window keeps what is done). A shader made for the first time in the middle of a mission
+   would stop the picture.
 
 Measured on one PC (RTX 5070 Ti, 32 GB), started as `victory-lite.exe`, 8 minutes over the opening and a boat
 ride: **30.4 fps steady**, p99 35.8 ms, 0.05 % of frames over 100 ms, textures in time (0.5 frames late on
@@ -137,7 +145,8 @@ Diagnostics build (frame timelines, captures, GPU timing):
    Keep your files **outside** this repository.
 2. **DLSS (recommended on RTX).** Run `Get-NVIDIA-DLSS.cmd` once: it downloads NVIDIA's Streamline files (about
    70 MB) from NVIDIA's GitHub into `nvidia-sdk\`. Without them the title runs with its own upscaling.
-3. **Translate the shaders ahead** (a few minutes, once per build):
+3. **Translate the shaders ahead** (a few minutes, once per build; `victory.exe play` does it by itself at the first
+   start of a new build):
 
    ```powershell
    $env:VICTORY_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves
