@@ -144,6 +144,34 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_BUDGET_PACK", "1"),
 ];
 
+/// The lite profile's settings over [`SETTINGS`] (`--lite`, or this program under a name with
+/// "lite" in it, `victory-lite.exe`), for PCs with 16 GB of RAM and cards with 4 to 8 GB (RTX
+/// 3050, 4050, 4060 laptops), where players saw the game end in missions and gunfights
+/// (VIctory-NVIDIA issues 2523, 3191, 3872, 4722). The settings are the full version's: what
+/// changes is the Series S profile, whose smaller console the title sizes its scene and its
+/// memory for, and the console's 30 frames a second ([`lite`]). Budgets cut further (60 % of
+/// the card for textures, 2 pipeline workers, smaller reserves) left textures white on a card
+/// held to 6 GB, so they are not part of it. The F1 menu and `--set` still go over it.
+const LITE: &[(&str, &str)] = &[("VICTORY_LITE", "1")];
+
+/// The lite profile's choices over `o` (`--lite`): the Series S profile (its scene 1280x720,
+/// to 1920x1080 by DLSS), the console's 30 frames a second where no cap was given; frame
+/// generation stays off unless asked for.
+fn lite(o: &Play) -> Play {
+    let mut o = o.clone();
+    o.lite = true;
+    o.series_s = true;
+    if o.fps == 1000 {
+        o.fps = 30;
+    }
+    o
+}
+
+/// Whether this program runs as the lite profile by its own name (`victory-lite.exe`).
+fn lite_by_name(program: &Path) -> bool {
+    program.file_stem().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("lite"))
+}
+
 /// Path settings a start keeps from its surroundings; every other
 /// `VICTORY_...` variable is cleared before the settings are put in (a
 /// restart from the menu inherits the last run's).
@@ -225,6 +253,11 @@ pub(crate) struct Play {
     /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
     #[arg(long)]
     pub(crate) preload: bool,
+    /// The lite profile, for PCs with 16 GB of RAM and cards with 4 to 8 GB:
+    /// Series S, 30 fps, its own F1 settings. Also on when this program's
+    /// name has "lite" in it (`victory-lite.exe`).
+    #[arg(long)]
+    lite: bool,
 }
 
 /// What a preload is, said before it begins.
@@ -367,6 +400,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         .unwrap_or(o.fps);
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    if o.lite {
+        s.extend(LITE.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     if !series_s {
         match res {
@@ -885,6 +921,15 @@ pub(crate) struct Ready {
 pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let program = std::env::current_exe().context("this program's own path")?;
     let here = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    let lite_o;
+    let o = if o.lite || lite_by_name(&program) {
+        lite_o = lite(o);
+        println!("Lite profile (for 16 GB of RAM and 4-8 GB cards): Series S, DLSS {}, {} fps; its F1 settings", lite_o.dlss, lite_o.fps);
+        println!("are kept apart from the full version's (victory-lite-settings.txt).");
+        &lite_o
+    } else {
+        o
+    };
     let exe = match &o.exe {
         Some(exe) => exe.clone(),
         None => [here.join(GAME), PathBuf::from(GAME)].into_iter().find(|p| p.is_file()).with_context(|| {
@@ -903,7 +948,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
 
     let home = home()?;
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
-    let menu_file = home.join("victory-settings.txt");
+    let menu_file = home.join(if o.lite { "victory-lite-settings.txt" } else { "victory-settings.txt" });
     let menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
     let picked = menu.iter().rev().find(|(k, _)| k == "VICTORY_MENU_DLSS").map(|(_, v)| v.as_str());
     if picked.unwrap_or(o.dlss.as_str()) != "off" && streamline_dir(&here).is_none() {
@@ -1030,6 +1075,9 @@ fn restart_args(o: &Play, exe: &Path) -> String {
     for more in &o.more {
         args.extend(["--set".to_owned(), quoted(more)]);
     }
+    if o.lite {
+        args.push("--lite".to_owned());
+    }
     args.join(" ")
 }
 
@@ -1060,6 +1108,7 @@ mod tests {
             fps: 1000,
             more: Vec::new(),
             preload: false,
+            lite: false,
         }
     }
 
@@ -1257,6 +1306,40 @@ VICTORY_MENU_S_RES=360
         assert_eq!((get("VICTORY_DLSS"), get("VICTORY_FRAMEGEN")), (None, None));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("33333"));
         assert_eq!((get("VICTORY_AMBIENT"), get("VICTORY_NEW")), (Some("0"), Some("2")));
+    }
+
+    /// The lite profile: Series S with DLSS (720 lines), 30 fps, nothing else of the full
+    /// version's changed; the F1 menu and `--set` still go over it, and a restart keeps it.
+    #[test]
+    fn the_lite_profile_is_series_s_at_30_fps() {
+        assert!(lite_by_name(Path::new(r"D:\Dump\victory-lite.exe")) && lite_by_name(Path::new("VICTORY-LITE.EXE")));
+        assert!(!lite_by_name(Path::new(r"D:\Dump\victory.exe")));
+        let o = lite(&options());
+        let (s, series_s) = settings(&o, &[], Some(Path::new("x")));
+        let get = |k: &str| s.get(k).map(String::as_str);
+        assert!(series_s);
+        assert_eq!((get("VICTORY_DLSS_MODE"), get("VICTORY_MENU_S_RES")), (Some("quality"), Some("720")));
+        assert_eq!((get("VICTORY_FRAME_INTERVAL_US"), get("VICTORY_LITE")), (Some("33333"), Some("1")));
+        assert_eq!((get("VICTORY_FRAMEGEN"), get("VICTORY_NATIVE_1440P")), (None, None));
+        // Everything else is the full version's.
+        let (full, _) = settings(&options(), &[], Some(Path::new("x")));
+        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), full.get("VICTORY_TEXTURE_ROOM_PERCENT").map(String::as_str));
+        assert!(!full.contains_key("VICTORY_LITE"));
+        for (k, v) in SETTINGS {
+            assert_eq!(get(k), Some(*v), "{k}");
+        }
+        // A choice made in F1 or on the command line wins.
+        let menu = vec![("VICTORY_MENU_FPS".to_owned(), "40".to_owned())];
+        let mut more = lite(&options());
+        more.more = vec!["VICTORY_PIPELINE_WORKERS=4".to_owned()];
+        let (s, _) = settings(&more, &menu, Some(Path::new("x")));
+        assert_eq!(s.get("VICTORY_FRAME_INTERVAL_US").map(String::as_str), Some("25000"));
+        assert_eq!(s.get("VICTORY_PIPELINE_WORKERS").map(String::as_str), Some("4"));
+        // Another cap asked for stays.
+        let mut asked = options();
+        asked.fps = 40;
+        assert_eq!(lite(&asked).fps, 40);
+        assert!(restart_args(&o, Path::new("game.exe")).ends_with("--lite"));
     }
 
     /// AMD's files are offered only to cards without DLSS Frame Generation (or FSR 3 chosen).
