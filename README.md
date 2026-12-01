@@ -55,7 +55,8 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **A long stall no longer ends the game** (the title's own watchdog is told to quit; VIctory-NVIDIA `aee4c45a` by icdmkg2) | after 30 s without a frame (loading, or making shaders on a slower PC) the title wrote to address 0 and closed (`+0x23cf683`) |
 | 🟩 | **Lite version** (`victory-lite.exe`, or `victory.exe play --lite`) | for 16 GB of RAM and 4-8 GB cards: the Series S profile at 30 fps, see [Lite version](#lite-version-16-gb-of-ram-4-8-gb-cards) |
 | 🟩 | **The first start of each new version makes every shader before the game, by itself** (VIctory-NVIDIA `866b068c` by igoroliveiradevv and `9d07ae5f` by Yumaste, here on every first start, not only with frame generation; of the pipelines of earlier runs only those used, when the list holds 1000 or more: `ddcea18c` by Gauss999, `32b38669` by trustno1-coder) | a shader made for the first time in play stops the picture, and past 30 s the title ends itself; until now only F1 > PRELOAD SHADERS made them ahead |
-| 🟩 | **A warning at the start when RAM and page file are too small**, and the shader-model check asks the card the game runs on (VIctory-NVIDIA `f5dbdcb0` by kp, from foxhound by readmet3xt-lab) | when Windows runs out of memory the title stops; on laptops Windows' first GPU is often the integrated one, whose answer could stop a start the RTX card would run |
+| 🟩 | **A warning at the start when RAM and page file are too small** (under 52 GB together; the lite version under 44 GB, measured), and the shader-model check asks the card the game runs on (VIctory-NVIDIA `f5dbdcb0` by kp, from foxhound by readmet3xt-lab) | when Windows runs out of memory the title stops; on laptops Windows' first GPU is often the integrated one, whose answer could stop a start the RTX card would run |
+| 🟩 | **A progress window for the preload**, with "Skip: compile while playing" and "Cancel" (as foxhound and VIctory-NVIDIA's launcher show it) | a double click showed only a console for the minutes the first start of a new version takes; Skip starts the game at once and the next start goes on |
 
 ## Measured
 
@@ -69,11 +70,12 @@ title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 | DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
 | Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
 
-The first start of each new `victory.exe` makes every shader before the game, by itself, with its progress in the
-window: on the PC above **0.9 min** with nothing made yet (a new player), **9.4 min** after an update on a PC with many
+The first start of each new `victory.exe` makes every shader before the game, by itself, in a **"Getting ready"
+window** with the step, a bar and the time left: on the PC above **0.9 min** with nothing made yet (a new player), **9.4 min** after an update on a PC with many
 earlier runs (the 4,552 pipelines they used, and 2,400 slow ones that would otherwise stutter in play); longer on a
-slower CPU. Closing the window keeps what is done, and the next start goes on from there. Without it:
-`victory.exe play --set VICTORY_AUTO_PRELOAD=0`. The game's own pipelines still make the first minutes stutter a
+slower CPU. **Skip: compile while playing** starts the game at once, **Cancel** does not start it; either way what is
+done is kept, and the next start goes on from there. Without the preload: `victory.exe play --set
+VICTORY_AUTO_PRELOAD=0`; without the window (the console alone): `VICTORY_PRELOAD_WINDOW=0`. The game's own pipelines still make the first minutes stutter a
 little.
 
 The game window must be the window in front: a window in the background was held at about 14 fps (Present
@@ -105,17 +107,19 @@ game ran out of memory or stopped in missions and gunfights.
 
 1. **A page file**, the one step it cannot take for you (it needs an administrator and a restart of Windows):
    System Properties > Advanced > Performance > Settings > Advanced > Virtual memory: a page file of **at least
-   36 GB** on an SSD with that much room (RAM and page file together 52 GB or more), or "Automatically manage" with
-   that much room free; then restart. Without it the game runs out of memory, whatever the settings. Each start
-   checks it and says so in its window, with what to click.
+   28 GB** (32 GB to be safe) on an SSD with that much room (RAM and page file together 44 GB or more), or
+   "Automatically manage" with that much room free; then restart. Without it the game runs out of memory, whatever
+   the settings. Each start checks it and says so in its console, with what to click. Measured: the lite version's
+   process committed 27-30 GB in the world and 32 GB at most, Windows' commit rose by 36.5 GB at most with the
+   driver's share.
 2. **Close other programs**, the web browser above all.
-3. **The shaders are made by itself**, at the first start of each version, before the game: a few minutes on a
-   laptop CPU (closing the window keeps what is done). A shader made for the first time in the middle of a mission
+3. **The shaders are made by itself**, at the first start of each version, before the game, in the "Getting ready"
+   window: a few minutes on a laptop CPU (Skip or Cancel keep what is done). A shader made for the first time in the middle of a mission
    would stop the picture.
 
-Measured on one PC (RTX 5070 Ti, 32 GB), started as `victory-lite.exe`, 8 minutes over the opening and a boat
-ride: **30.4 fps steady**, p99 35.8 ms, 0.05 % of frames over 100 ms, textures in time (0.5 frames late on
-average), no crash. **Not tried on a real 3050 or 4050, nor on a 16 GB PC:** if it fails there, open an issue with
+Measured on one PC (RTX 5070 Ti, 32 GB), started as `victory-lite.exe`, 6.5-8 minutes over the opening and a boat
+ride: **30.4-30.5 fps steady**, p99 34.3-35.8 ms, 0.02-0.05 % of frames over 100 ms, textures in time (0.5 frames
+late on average), no crash. **Not tried on a real 3050 or 4050, nor on a 16 GB PC:** if it fails there, open an issue with
 the log (its path is printed at the start, in `%LOCALAPPDATA%\victory\logs`).
 
 ## What you need
