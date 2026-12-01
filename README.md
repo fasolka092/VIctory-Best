@@ -57,6 +57,8 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The first start of each new version makes every shader before the game, by itself** (VIctory-NVIDIA `866b068c` by igoroliveiradevv and `9d07ae5f` by Yumaste, here on every first start, not only with frame generation; of the pipelines of earlier runs only those used, when the list holds 1000 or more: `ddcea18c` by Gauss999, `32b38669` by trustno1-coder) | a shader made for the first time in play stops the picture, and past 30 s the title ends itself; until now only F1 > PRELOAD SHADERS made them ahead |
 | 🟩 | **A warning at the start when RAM and page file are too small** (under 52 GB together; the lite version under 44 GB, measured), and the shader-model check asks the card the game runs on (VIctory-NVIDIA `f5dbdcb0` by kp, from foxhound by readmet3xt-lab) | when Windows runs out of memory the title stops; on laptops Windows' first GPU is often the integrated one, whose answer could stop a start the RTX card would run |
 | 🟩 | **A progress window for the preload**, with "Skip: compile while playing" and "Cancel" (as foxhound and VIctory-NVIDIA's launcher show it) | a double click showed only a console for the minutes the first start of a new version takes; Skip starts the game at once and the next start goes on |
+| 🟩 | **No DLAA on the Series S profile**: its 1920x1080 picture runs at DLSS quality, the game's own 1280x720 (VIctory-NVIDIA `de218156`, `e221b34c` by Nick Bell, `8d520acf` by Manley.B) | the Series S game has no memory room for a 1920x1080 scene: it stopped during the boot screens at every start (`0x80000003` at `+0x2219650`), and once saved in F1 (SERIES S PICTURE 1920X1080) at every start after; also Series X with a 2160p output |
+| 🟩 | **Frame generation stays on beside a video in the world** (VIctory-NVIDIA `9e61270f` by trustno1-coder) | a television or screen playing a Bink video kept frame generation off for as long as it played, during ordinary play; now only a full-screen movie (no 3D scene upscaled in the last 250 ms) turns it off |
 
 ## Measured
 
@@ -101,6 +103,9 @@ game ran out of memory or stopped in missions and gunfights.
 - **No frame generation** (it would take 1.5-2 GB of the card's memory); F1 can still turn it on.
 - Its F1 settings are kept apart, in `%LOCALAPPDATA%\victory\victory-lite-settings.txt`; the full version keeps
   its own.
+- The picture sizes F1 offers are 1280x720 (the default) down to 640x360; the smaller ones are faster but
+  blurrier, with ghosting and wrong lights at 360p. 1920x1080 (DLAA) is gone: the Series S game stops at the start
+  with it, and a saved 1080 now runs at 1280x720.
 - Everything else, every fix in the table above, is the full version's.
 
 **On a 16 GB PC**
