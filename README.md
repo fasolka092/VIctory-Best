@@ -52,6 +52,8 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **Indirect mesh dispatches of X alone run as (X, 1, 1)**, as the console reads them (VIctory-NVIDIA `216bca96` by invismann) | the terrain's tessellation asks for (X, 0, 0), which D3D12 runs as nothing: the near ground was black (sand and dirt on the islands). Outdoors 35-55 such dispatches a frame on average, up to 151 |
 | 🟩 | **BC7 textures streamed through DirectStorage decoded as Microsoft's decoder does** (the BCPack dictionary's indices, VIctory-NVIDIA `f9de61c5`) | every index of a dictionary entry sat one pixel off, and every block predicted from such a block was wrong too: 73 % of the BC7 blocks the title streams (14.3 million of 19.5 million in a 6-minute run) |
 | 🟩 | **The water near local lights is lit** (the shader translator keeps a skip around a loop that, with no lane left, would never end: it now follows VCC) | dark squares on the water near boats, bridges and the packages' lights: the tiles near a light got no output and kept an older frame's |
+| 🟩 | **A long stall no longer ends the game** (the title's own watchdog is told to quit; VIctory-NVIDIA `aee4c45a` by icdmkg2) | after 30 s without a frame (loading, or making shaders on a slower PC) the title wrote to address 0 and closed (`+0x23cf683`) |
+| 🟩 | **Lite version** (`victory-lite.exe`, or `victory.exe play --lite`) | for 16 GB of RAM and 4-8 GB cards: the Series S profile at 30 fps, see [Lite version](#lite-version-16-gb-of-ram-4-8-gb-cards) |
 
 ## Measured
 
@@ -71,9 +73,46 @@ launcher's `-Preload`) makes them ahead.
 The game window must be the window in front: a window in the background was held at about 14 fps (Present
 waits) by the system or the driver, not by the layer.
 
+## Lite version: 16 GB of RAM, 4-8 GB cards
+
+For PCs with **16 GB of RAM** and cards with **4 to 8 GB** (RTX 3050, 4050, 4060 laptops and the like), where the
+game ran out of memory or stopped in missions and gunfights.
+
+**Turn it on**
+
+1. Download **`victory-lite.exe`** from the [latest release](https://github.com/fasolka092/VIctory-Best/releases)
+   and put it beside `game_scarlett_master.exe` in the folder of your own dump. It is the same program as
+   `victory.exe`: the word "lite" in its name turns the profile on.
+2. Double-click it. From a command line: `victory.exe play --lite` does the same.
+
+**What it changes**
+
+- The title's **Series S** profile: the game sizes its scene and its memory for the smaller console (1280x720
+  inside, taken to 1920x1080 by DLSS; without NVIDIA's files, by the game's own upscaler).
+- A **30 fps cap**, the console's pace.
+- **No frame generation** (it would take 1.5-2 GB of the card's memory); F1 can still turn it on.
+- Its F1 settings are kept apart, in `%LOCALAPPDATA%\victory\victory-lite-settings.txt`; the full version keeps
+  its own.
+- Everything else, every fix in the table above, is the full version's.
+
+**On a 16 GB PC, before you play**
+
+1. **A page file:** System Properties > Advanced > Performance > Settings > Advanced > Virtual memory: a page file
+   of 32-48 GB on an SSD with that much room (or Windows managing it, with that much room free), then restart.
+   Without it the game runs out of memory, whatever the settings.
+2. **Close other programs**, the web browser above all.
+3. **Make the shaders ahead, once:** F1 > PRELOAD SHADERS (the game restarts), or `victory-lite.exe play --preload`. A shader the game
+   makes for the first time in the middle of a mission stops the picture for a while.
+
+Measured on one PC (RTX 5070 Ti, 32 GB), started as `victory-lite.exe`, 8 minutes over the opening and a boat
+ride: **30.4 fps steady**, p99 35.8 ms, 0.05 % of frames over 100 ms, textures in time (0.5 frames late on
+average), no crash. **Not tried on a real 3050 or 4050, nor on a 16 GB PC:** if it fails there, open an issue with
+the log (its path is printed at the start, in `%LOCALAPPDATA%\victory\logs`).
+
 ## What you need
 
-- Windows 10 or 11 (x64), a CPU with AVX2, **32 GB of RAM** or more, an SSD.
+- Windows 10 or 11 (x64), a CPU with AVX2, **32 GB of RAM** or more (16 GB: the
+  [lite version](#lite-version-16-gb-of-ram-4-8-gb-cards)), an SSD.
 - An **NVIDIA GeForce RTX** GPU with a recent driver (RTX 40 or later for Frame Generation, with
   hardware-accelerated GPU scheduling on; RTX 50 for more than 2 frames shown per frame rendered). Any
   Direct3D 12 GPU with Shader Model 6.6 and mesh shaders runs the layer without DLSS.
