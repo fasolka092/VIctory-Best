@@ -54,7 +54,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **The water near local lights is lit** (the shader translator keeps a skip around a loop that, with no lane left, would never end: it now follows VCC) | dark squares on the water near boats, bridges and the packages' lights: the tiles near a light got no output and kept an older frame's |
 | 🟩 | **A long stall no longer ends the game** (the title's own watchdog is told to quit; VIctory-NVIDIA `aee4c45a` by icdmkg2) | after 30 s without a frame (loading, or making shaders on a slower PC) the title wrote to address 0 and closed (`+0x23cf683`) |
 | 🟩 | **Lite version** (`victory-lite.exe`, or `victory.exe play --lite`) | for 16 GB of RAM and 4-8 GB cards: the Series S profile at 30 fps, see [Lite version](#lite-version-16-gb-of-ram-4-8-gb-cards) |
-| 🟩 | **The first start of each new version makes every shader before the game, by itself** (VIctory-NVIDIA `866b068c` by igoroliveiradevv and `9d07ae5f` by Yumaste; here on every first start, not only with frame generation) | a shader made for the first time in play stops the picture, and past 30 s the title ends itself; until now only F1 > PRELOAD SHADERS made them ahead |
+| 🟩 | **The first start of each new version makes every shader before the game, by itself** (VIctory-NVIDIA `866b068c` by igoroliveiradevv and `9d07ae5f` by Yumaste, here on every first start, not only with frame generation; of the pipelines of earlier runs only those used, when the list holds 1000 or more: `ddcea18c` by Gauss999, `32b38669` by trustno1-coder) | a shader made for the first time in play stops the picture, and past 30 s the title ends itself; until now only F1 > PRELOAD SHADERS made them ahead |
 | 🟩 | **A warning at the start when RAM and page file are too small**, and the shader-model check asks the card the game runs on (VIctory-NVIDIA `f5dbdcb0` by kp, from foxhound by readmet3xt-lab) | when Windows runs out of memory the title stops; on laptops Windows' first GPU is often the integrated one, whose answer could stop a start the RTX card would run |
 
 ## Measured
@@ -69,9 +69,10 @@ title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 | DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
 | Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
 
-The first start of each new `victory.exe` makes every shader before the game, by itself: 0.9 min on the PC above with
-nothing made yet; longer on a slower CPU, and after an update, when the pipelines of earlier runs are made again.
-Closing the window keeps what is done, and the next start goes on from there. Without it:
+The first start of each new `victory.exe` makes every shader before the game, by itself, with its progress in the
+window: on the PC above **0.9 min** with nothing made yet (a new player), **9.4 min** after an update on a PC with many
+earlier runs (the 4,552 pipelines they used, and 2,400 slow ones that would otherwise stutter in play); longer on a
+slower CPU. Closing the window keeps what is done, and the next start goes on from there. Without it:
 `victory.exe play --set VICTORY_AUTO_PRELOAD=0`. The game's own pipelines still make the first minutes stutter a
 little.
 
