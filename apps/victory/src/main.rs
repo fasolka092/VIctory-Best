@@ -450,8 +450,11 @@ fn main() -> Result<()> {
         // (Read before `prepare` clears the `VICTORY_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
         let done = play::prepare(options).and_then(|ready| {
-            if preload {
-                play::preload(&ready.exe);
+            // `preload`: asked for (`--preload`, the F1 menu's restart); `ready.preload_mark`: the
+            // first start of this victory.exe, which `prepare` decides (`VICTORY_PRELOAD` set
+            // there would come too late: it is read above).
+            if preload || ready.preload_mark.is_some() {
+                play::preload(&ready.exe, ready.preload_mark.as_deref());
             }
             victory_core::logging::init("info");
             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.

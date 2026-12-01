@@ -274,7 +274,9 @@ pub(crate) fn explain_preload() {
 
 /// Runs `victory preload` over the title's folder with this start's settings
 /// (the translations depend on them), then lets the start go on, whatever came of it.
-pub(crate) fn preload(exe: &Path) {
+/// `mark`, the first start's ([`preload_mark`]), is written once the preload
+/// succeeds: one that stopped or failed is tried again at the next start.
+pub(crate) fn preload(exe: &Path, mark: Option<&Path>) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
     let done = std::env::current_exe().and_then(|program| {
@@ -285,9 +287,23 @@ pub(crate) fn preload(exe: &Path) {
             .env_remove("VICTORY_LOG_FILE")
             .status()
     });
-    let minutes = began.elapsed().as_secs_f64() / 60.0;
+    finish_preload(done, mark, began.elapsed().as_secs_f64() / 60.0);
+}
+
+/// After VIctory-NVIDIA 9d07ae5f (Yumaste): the mark only for a preload that succeeded.
+fn finish_preload(done: std::io::Result<std::process::ExitStatus>, mark: Option<&Path>, minutes: f64) {
     match done {
-        Ok(s) if s.success() => println!("Shaders preloaded in {minutes:.1} min. Starting the game."),
+        Ok(s) if s.success() => {
+            if let Some(mark) = mark {
+                let written = mark.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+                    std::fs::write(mark, "this victory.exe made every shader before its first game\r\n")
+                });
+                if let Err(e) = written {
+                    println!("Could not record the finished preload ({}): {e}", mark.display());
+                }
+            }
+            println!("Shaders preloaded in {minutes:.1} min. Starting the game.");
+        }
         Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game."),
         Err(e) => println!("The preload did not start ({e}). Starting the game."),
     }
@@ -960,10 +976,24 @@ fn warmup_mark(home: &Path, program: &Path) -> Option<PathBuf> {
     Some(home.join("warmed").join(&hash.as_str()[..16]))
 }
 
+/// The file that says this victory.exe (its bytes) preloaded every shader before
+/// its first game: `%LOCALAPPDATA%\victory\preloaded\<hash>`. `None` where it is
+/// there already, or the exe cannot be read. (Apart from [`warmup_mark`], which the
+/// layer writes at its warm-up restart, whether or not a preload got through.)
+fn preload_mark(home: &Path, program: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(program).ok()?;
+    let hash = blake3::hash(&bytes).to_hex();
+    let mark = home.join("preloaded").join(&hash.as_str()[..16]);
+    (!mark.is_file()).then_some(mark)
+}
+
 /// What a start needs once its settings are in the environment.
 pub(crate) struct Ready {
     pub(crate) exe: PathBuf,
     pub(crate) series_s: bool,
+    /// The first start of this victory.exe: every shader is made before the
+    /// game runs, and this mark written once that succeeded ([`preload_mark`]).
+    pub(crate) preload_mark: Option<PathBuf>,
 }
 
 /// Finds the title, puts the settings into the environment and names the
@@ -1071,6 +1101,22 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         s.insert("VICTORY_WARMUP_RESTART".to_owned(), WARMUP_SECONDS.to_string());
         s.insert("VICTORY_WARMUP_MARK".to_owned(), mark.to_string_lossy().into_owned());
     }
+    // The first start of this victory.exe also makes every shader before the game's first
+    // frame (`victory preload`, as F1's PRELOAD SHADERS), so that nobody has to ask: a shader
+    // made for the first time in the middle of play stops the picture, and past 30 s the
+    // title ends itself (a first lite start, cold Series S shaders, ended so after a minute).
+    // On every first start, not only with frame generation (VIctory-NVIDIA 866b068c,
+    // igoroliveiradevv). What is done is kept; one that stopped goes on at the next start.
+    // `--set VICTORY_AUTO_PRELOAD=0`: not done.
+    let preload_mark = if s.get("VICTORY_AUTO_PRELOAD").is_some_and(|v| v == "0") {
+        None
+    } else {
+        preload_mark(&home, &program)
+    };
+    if preload_mark.is_some() {
+        println!("First start of this version of victory.exe: every shader is made before the game starts, once");
+        println!("(a few minutes, longer on a slower CPU; recorded once it succeeds, closing the window keeps what is done).");
+    }
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("VICTORY_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
     s.insert("VICTORY_MENU_PLAY".to_owned(), program.to_string_lossy().into_owned());
@@ -1102,7 +1148,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             std::env::set_var(k, v);
         }
     }
-    Ok(Ready { exe, series_s })
+    Ok(Ready { exe, series_s, preload_mark })
 }
 
 /// A PowerShell word holding `text` as it is.
@@ -1362,6 +1408,26 @@ VICTORY_MENU_S_RES=360
         assert_eq!((get("VICTORY_DLSS"), get("VICTORY_FRAMEGEN")), (None, None));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("33333"));
         assert_eq!((get("VICTORY_AMBIENT"), get("VICTORY_NEW")), (Some("0"), Some("2")));
+    }
+
+    /// A new victory.exe preloads at its first start until a preload gets through: one
+    /// that stopped or failed leaves no mark, and the next start tries again.
+    #[test]
+    fn a_first_start_preloads_until_it_got_through() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = std::env::temp_dir().join(format!("victory-preload-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("victory.exe");
+        std::fs::write(&program, b"one build").unwrap();
+        let mark = preload_mark(&dir, &program).expect("a first start");
+        finish_preload(Ok(std::process::ExitStatus::from_raw(1)), Some(&mark), 0.5);
+        assert_eq!(preload_mark(&dir, &program).as_deref(), Some(mark.as_path()), "stopped: again");
+        finish_preload(Ok(std::process::ExitStatus::from_raw(0)), Some(&mark), 0.5);
+        assert!(preload_mark(&dir, &program).is_none(), "done once");
+        std::fs::write(&program, b"another build").unwrap();
+        assert!(preload_mark(&dir, &program).is_some_and(|m| m != mark), "a new build preloads again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The lite profile: Series S with DLSS (720 lines), 30 fps, nothing else of the full
