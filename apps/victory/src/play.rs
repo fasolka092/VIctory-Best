@@ -279,15 +279,27 @@ pub(crate) fn explain_preload() {
 pub(crate) fn preload(exe: &Path, mark: Option<&Path>) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
-    let done = std::env::current_exe().and_then(|program| {
-        std::process::Command::new(program)
-            .arg("preload")
-            .arg(&folder)
+    let (done, choice) = match std::env::current_exe() {
+        Ok(program) => {
+            let mut command = std::process::Command::new(program);
             // Its own lines in this window; the start's log is the title's.
-            .env_remove("VICTORY_LOG_FILE")
-            .status()
-    });
-    finish_preload(done, mark, began.elapsed().as_secs_f64() / 60.0);
+            command.arg("preload").arg(&folder).env_remove("VICTORY_LOG_FILE");
+            crate::preload_window::run(command)
+        }
+        Err(e) => (Err(e), crate::preload_window::Choice::None),
+    };
+    let minutes = began.elapsed().as_secs_f64() / 60.0;
+    match choice {
+        crate::preload_window::Choice::Cancel => {
+            println!("Cancelled after {minutes:.1} min; what the preload did is kept. The game is not started.");
+            std::process::exit(0);
+        }
+        crate::preload_window::Choice::Skip => println!(
+            "Skipped after {minutes:.1} min; what the preload did is kept, the rest is made at the next start \
+             or as scenes need it. Starting the game."
+        ),
+        crate::preload_window::Choice::None => finish_preload(done, mark, minutes),
+    }
 }
 
 /// After VIctory-NVIDIA 9d07ae5f (Yumaste): the mark only for a preload that succeeded.

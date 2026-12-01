@@ -446,6 +446,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                 continue;
             };
             let jobs = sources(&data);
+            if !jobs.is_empty() {
+                // (The preload window's total: play.rs, preload_window.rs.)
+                println!("translating {} shaders of {}", jobs.len(), entry.file_name().to_string_lossy());
+            }
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
