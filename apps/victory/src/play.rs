@@ -931,6 +931,12 @@ fn mod_dlls(here: &Path) -> Vec<String> {
 /// allocate ...").
 const MEMORY_NEEDED_GB: u64 = 52;
 
+/// The same for the lite profile (Series S): on an RTX 5070 Ti PC its process
+/// committed 27-30 GB in the world and 32 GB at most, and Windows' commit rose by
+/// 36.5 GB at most with the driver's share (2026-12-01, 6.5 minutes); with what a
+/// 16 GB PC's Windows commits by itself (5-6 GB) about 42 GB, and a little to spare.
+const LITE_MEMORY_NEEDED_GB: u64 = 44;
+
 /// The most the page files may grow to, in MB, from `PagingFiles` ("path min max"
 /// a file, in MB): `None` where Windows manages a size (it grows as needed:
 /// `?:\pagefile.sys`, a path alone, or `0 0`) or an entry cannot be read; 0 with no
@@ -954,22 +960,24 @@ fn page_files_most_mb(files: &[String]) -> Option<u64> {
 }
 
 /// The warning before a start where Windows can give programs less memory than
-/// [`MEMORY_NEEDED_GB`] (`ram` bytes, the page files as [`page_files_most_mb`]
-/// reads them); `None` where there is enough or Windows manages the page file's size.
+/// [`MEMORY_NEEDED_GB`], or [`LITE_MEMORY_NEEDED_GB`] for the lite profile (`ram`
+/// bytes, the page files as [`page_files_most_mb`] reads them); `None` where there is
+/// enough or Windows manages the page file's size.
 /// (foxhound 0.2.0-pre.4's launcher asks before Play; this one says so and starts,
 /// since its restarts open a console of their own where a question would wait.)
-fn memory_warning(ram: u64, files: &[String]) -> Option<String> {
+fn memory_warning(ram: u64, files: &[String], lite: bool) -> Option<String> {
+    let (needed_gb, takes_gb) = if lite { (LITE_MEMORY_NEEDED_GB, 37) } else { (MEMORY_NEEDED_GB, 48) };
     let most_mb = page_files_most_mb(files)?;
     let ram_gb = ram as f64 / (1u64 << 30) as f64;
     let total_gb = ram_gb + most_mb as f64 / 1024.0;
-    if total_gb >= MEMORY_NEEDED_GB as f64 {
+    if total_gb >= needed_gb as f64 {
         return None;
     }
     let file = if most_mb == 0 { "no page file".to_owned() } else { format!("a page file of at most {:.0} GB", most_mb as f64 / 1024.0) };
-    let needed_mb = (MEMORY_NEEDED_GB as f64 - ram_gb).ceil() * 1024.0;
+    let needed_mb = (needed_gb as f64 - ram_gb).ceil() * 1024.0;
     Some(format!(
         "Windows can give programs at most {total_gb:.0} GB of memory on this PC: {ram_gb:.0} GB of RAM and {file}.\n\
-         While the game runs it can take about 48 GB; when Windows runs out, the game stops, often with \"Failed to allocate\".\n\
+         While the game runs it can take about {takes_gb} GB; when Windows runs out, the game stops, often with \"Failed to allocate\".\n\
          Fix: Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change.\n\
          Tick \"Automatically manage paging file size for all drives\" (or set a maximum of at least {needed_mb:.0} MB),\n\
          then restart Windows."
@@ -1039,7 +1047,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
 
     check_shader_model()?;
     if let Some((ram, files)) = victory_hle::streamline::ram_and_page_files()
-        && let Some(warning) = memory_warning(ram, &files)
+        && let Some(warning) = memory_warning(ram, &files, o.lite)
     {
         println!("{warning}");
     }
@@ -1532,12 +1540,23 @@ VICTORY_MENU_S_RES=360
     fn memory_warned_under_52_gb() {
         const GB: u64 = 1 << 30;
         let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let warning = memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 4096 8192"])).expect("40 GB in all");
+        let warning = memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 4096 8192"]), false).expect("40 GB in all");
         assert!(warning.contains("at most 40 GB") && warning.contains("32 GB of RAM and a page file of at most 8 GB"), "{warning}");
         assert!(warning.contains("at least 20480 MB"), "{warning}");
-        assert!(memory_warning(16 * GB, &[]).expect("16 GB in all").contains("no page file"));
-        assert_eq!(memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 16384 20480"])), None, "52 GB");
-        assert_eq!(memory_warning(64 * GB, &[]), None);
-        assert_eq!(memory_warning(16 * GB, &files(&[r"?:\pagefile.sys"])), None);
+        assert!(memory_warning(16 * GB, &[], false).expect("16 GB in all").contains("no page file"));
+        assert_eq!(memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 16384 20480"]), false), None, "52 GB");
+        assert_eq!(memory_warning(64 * GB, &[], false), None);
+        assert_eq!(memory_warning(16 * GB, &files(&[r"?:\pagefile.sys"]), false), None);
+    }
+
+    /// The lite profile asks for 44 GB in all: a 16 GB PC needs a page file of 28 GB.
+    #[test]
+    fn the_lite_profile_is_warned_under_44_gb() {
+        const GB: u64 = 1 << 30;
+        let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let warning = memory_warning(16 * GB, &files(&[r"C:\pagefile.sys 16384 24576"]), true).expect("40 GB in all");
+        assert!(warning.contains("at least 28672 MB") && warning.contains("about 37 GB"), "{warning}");
+        assert_eq!(memory_warning(16 * GB, &files(&[r"C:\pagefile.sys 16384 28672"]), true), None, "44 GB");
+        assert!(memory_warning(16 * GB, &files(&[r"C:\pagefile.sys 16384 28672"]), false).is_some(), "the full version wants 52");
     }
 }
