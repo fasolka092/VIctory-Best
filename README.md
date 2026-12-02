@@ -59,6 +59,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **A progress window for the preload**, with "Skip: compile while playing" and "Cancel" (as foxhound and VIctory-NVIDIA's launcher show it) | a double click showed only a console for the minutes the first start of a new version takes; Skip starts the game at once and the next start goes on |
 | 🟩 | **No DLAA on the Series S profile**: its 1920x1080 picture runs at DLSS quality, the game's own 1280x720 (VIctory-NVIDIA `de218156`, `e221b34c` by Nick Bell, `8d520acf` by Manley.B) | the Series S game has no memory room for a 1920x1080 scene: it stopped during the boot screens at every start (`0x80000003` at `+0x2219650`), and once saved in F1 (SERIES S PICTURE 1920X1080) at every start after; also Series X with a 2160p output |
 | 🟩 | **Frame generation stays on beside a video in the world** (VIctory-NVIDIA `9e61270f` by trustno1-coder) | a television or screen playing a Bink video kept frame generation off for as long as it played, during ordinary play; now only a full-screen movie (no 3D scene upscaled in the last 250 ms) turns it off |
+| 🟩 | **A lost graphics card says why in the log** (VIctory-NVIDIA `a5a0f331` by trustno1-coder) | when the driver removes or resets the card (`0x887A0005`, "the GPU device instance has been suspended"), the log ends with `device removed: <reason>` and the faulting address the driver kept; before, a release build's log stopped at the first failing call (often `no shared buffer`) with no reason |
 
 ## Measured
 
