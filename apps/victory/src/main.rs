@@ -667,6 +667,13 @@ fn main() -> Result<()> {
             play::clear_stale_shaders(named_cache);
         }
     }
+    // A launcher's `run` with `VICTORY_PLAY_DEFAULTS=1`: what it leaves unset is what
+    // `play` would set, as for the preload above, so the two use one shader cache key
+    // (without it a run that sets less than `play` translated every shader again).
+    #[cfg(windows)]
+    if matches!(cli.command, Command::Run { .. }) && std::env::var_os("VICTORY_PLAY_DEFAULTS").is_some_and(|v| v == "1") {
+        play::apply_defaults();
+    }
     victory_core::logging::init("info");
     match cli.command {
         Command::Inspect {
