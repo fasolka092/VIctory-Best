@@ -294,6 +294,28 @@ fn motion_blur_left_out(shaders: &[Arc<Shader>]) -> bool {
     out
 }
 
+/// The title's culling of pre-skinned meshlets against the last frame
+/// (`meshlet_culling:CS_BatchCullPreSkinnedMeshlets_Prev`, 0452fc2d2e2fc4c3),
+/// left out (`VICTORY_SKINNED_PREV_CULL=1` keeps it). Since the merge of
+/// VIctory-NVIDIA b97efa76 the card hung (0x887A0006) within about two
+/// minutes in the world in 6 of 9 runs on an RTX 5070 Ti, RT on and off,
+/// and the device-removed breadcrumbs of every run that kept them named
+/// this program's indirect dispatch as the command the card stopped in
+/// (2026-12-05); its code has no loop and its barriers stand where the
+/// whole group goes, so why is not known. Without it: no hang in 4 runs of
+/// 5 to 8 minutes, RT on and off, the characters whole in the cut scenes
+/// (the culling against this frame's depth still runs).
+fn skinned_prev_cull_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    let out = !*KEPT.get_or_init(|| std::env::var_os("VICTORY_SKINNED_PREV_CULL").is_some_and(|v| v != "0" && !v.is_empty()))
+        && named(shaders, b"CS_BatchCullPreSkinnedMeshlets_Prev");
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if out && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!("the title's culling of pre-skinned meshlets against the last frame left out (the card hung in it; VICTORY_SKINNED_PREV_CULL=1 keeps it)");
+    }
+    out
+}
+
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in VICTORY_LEAVE_OUT, left out");
@@ -303,6 +325,9 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
     }
     if motion_blur_left_out(shaders) {
         return Some("the title's motion blur (its downsample), left out (VICTORY_MOTION_BLUR=1 keeps it)");
+    }
+    if skinned_prev_cull_left_out(shaders) {
+        return Some("the title's culling of pre-skinned meshlets against the last frame, left out (VICTORY_SKINNED_PREV_CULL=1 keeps it)");
     }
     static SKIP_RT_RESOLVE: OnceLock<bool> = OnceLock::new();
     let skip_rt = *SKIP_RT_RESOLVE.get_or_init(|| {
