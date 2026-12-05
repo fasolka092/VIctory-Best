@@ -155,7 +155,10 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_PIPELINE_BOOK", "1"),
     // Memory stack (skornuta): texture slots left unused are given back, old command allocators
     // are taken anew, small buffers share card memory (off since .8; on again 2026-11-28)
-    ("VICTORY_SLOT_EVICT", "1"),
+    // Slot eviction off: on a card the texture queue fills to 95 % it runs all
+    // the time, and slots let go read black (as the launcher, 2026-11-28;
+    // VIctory-Best). Every run on the merge of b97efa76 was measured with it off.
+    ("VICTORY_SLOT_EVICT", "0"),
     // Off (2026-11-30): the marks are a read of their buffer, a branch and an atomic write
     // at every texture a shader picks from the heap, in 839 of a frame's 1231 shaders. On an
     // RTX 3090 at native 1440p a recorded frame took 62.8 ms on the card with them and 52.1
