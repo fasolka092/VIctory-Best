@@ -215,12 +215,36 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
         && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
 
+/// The title's motion blur, left out through its first pass, the downsample
+/// (`MotionBlur:CS_MotionBlurDownSample*`, four compute programs: 51e19585b4753814,
+/// aaabcd7a8ec90db8, 9f3ecb8d133084bf, 2a00e6082220d9a5 in 1.0.2.1); the later
+/// passes then find no movement and blur nothing. Its tile passes paste blocks of an
+/// older picture over the screen at some camera cuts (a cut in the boat mission,
+/// 2026-11-30) and on camera turns: ProjectLeonida/mandy (504ea0e41) recorded camera
+/// turns with and without it, and voidopcode/vilocity (a0aa988) left out the same
+/// pass, clean in 670 frames. Leaving out a later pass instead pastes stale tiles
+/// (`PS_MotionBlurLowRes`) or keeps old movement (`PS_MotionBlurProcessNeighborhood`).
+/// `VICTORY_MOTION_BLUR=1`: kept.
+fn motion_blur_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    let out = !*KEPT.get_or_init(|| std::env::var_os("VICTORY_MOTION_BLUR").is_some_and(|v| v != "0" && !v.is_empty()))
+        && named(shaders, b"CS_MotionBlurDownSample");
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if out && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!("the title's motion blur left out (its downsample; VICTORY_MOTION_BLUR=1 keeps it)");
+    }
+    out
+}
+
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in VICTORY_LEAVE_OUT, left out");
     }
     if water_light_left_out(shaders) {
         return Some("the water's tiled light on a host of 32-lane waves, left out (VICTORY_WATER_LIGHT=0)");
+    }
+    if motion_blur_left_out(shaders) {
+        return Some("the title's motion blur (its downsample), left out (VICTORY_MOTION_BLUR=1 keeps it)");
     }
     static SKIP_RT_RESOLVE: OnceLock<bool> = OnceLock::new();
     let skip_rt = *SKIP_RT_RESOLVE.get_or_init(|| {
