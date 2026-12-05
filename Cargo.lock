@@ -654,7 +654,7 @@ dependencies = [
  "blake3",
  "clap",
  "memchr",
- "mimalloc",
+ "tempfile",
  "victory-core",
  "victory-formats",
  "victory-game",
@@ -687,6 +687,12 @@ name = "victory-game"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "thiserror",
+ "tracing",
+ "victory-core",
+ "victory-formats",
+ "victory-loader",
+ "windows-sys",
  "zlib-rs",
 ]
 
@@ -696,11 +702,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "mimalloc",
  "tempfile",
  "tracing",
  "victory-formats",
  "victory-pipeline",
  "victory-shader",
+ "victory-simd",
  "windows",
  "windows-sys",
  "zlib-rs",
@@ -713,10 +721,13 @@ dependencies = [
  "opus-pure",
  "tempfile",
  "tracing",
+ "tracing-subscriber",
+ "victory-core",
  "victory-formats",
  "victory-gpu",
  "victory-loader",
  "victory-pe",
+ "victory-simd",
  "windows",
  "windows-core",
  "windows-sys",
@@ -760,10 +771,18 @@ dependencies = [
 name = "victory-shader"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "thiserror",
  "windows",
  "windows-sys",
  "zlib-rs",
+]
+
+[[package]]
+name = "victory-simd"
+version = "0.1.0"
+dependencies = [
+ "tracing",
 ]
 
 [[package]]

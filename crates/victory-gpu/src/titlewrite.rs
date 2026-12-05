@@ -23,6 +23,18 @@
 //!   does a block's fifth store since it was taken, and one at a place in the
 //!   code most of whose blocks come to that ([`SITES`]): code that fills a
 //!   block would fault at every store.
+//!
+//! Measured (RTX 4070, Series S profile, DLSS Quality, frame generation
+//! off, release, same scene in the world): `VICTORY_STORE_BESIDE=1` took
+//! the title's presents from 15.7-15.8 to 16.7 a second and frames over
+//! 100 ms from 0.39-0.75 to 0.43 a second, with the submitting thread and
+//! the refreshes as they were. It stays off by default: with it on, nine
+//! tests of `crate::watch` (the `many_askers_tests` that no write is lost,
+//! `a_write_opens_the_view_it_goes_through`,
+//! `what_the_title_puts_in_beside_a_guard_is_told`) and
+//! `host::refresh_tests::unchanged_ranges_are_known` fail, and until each is
+//! shown to expect the old opening of the block rather than a lost write,
+//! it is not safe for everyone.
 
 mod decode;
 
@@ -77,9 +89,9 @@ pub fn import(name: &str, address: usize) -> usize {
         "memset" => (2, set as *const () as usize),
         _ => return address,
     };
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
     let on = crate::ab::bit("VICTORY_COPY_BESIDE").is_some() || copies_on();
-    #[cfg(not(feature = "diagnostics"))]
+    #[cfg(not(any(feature = "diagnostics", feature = "ab")))]
     let on = copies_on();
     if !on {
         return address;
@@ -270,7 +282,7 @@ fn learn(rip: usize, same: bool, can_look: bool) {
 }
 
 /// The file name of the image `address` is in, and where in it.
-fn place(address: usize) -> Option<(String, usize)> {
+pub(crate) fn place(address: usize) -> Option<(String, usize)> {
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
     };

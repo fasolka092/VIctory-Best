@@ -1,5 +1,81 @@
 # GPU residency bug journal
 
+## 2026-11-30, local time
+
+- **The submission send spares were made again every second on a 32 GB PC.** 158d3177
+  trimmed them to the 16 MiB hot floor at every sweep under host memory pressure, and with
+  the title at ~31 GB private a 32 GB PC is under pressure for good (free RAM under 5 GB),
+  while a frame sends ~46 MB (`VICTORY_SEND_OWN`): the next frames made the upload buffers
+  of 8-64 MiB again. Walking (RTX 5080, 9800X3D, Series X at 1440p) the trim took ~71 ms of
+  the sweep each second, single sweeps 79-98 ms of the submitting thread; the card copies
+  went from 3.4 to 6.6 ms a frame, with the fresh buffers counted there, and page-ins were
+  2-4 times as many. Under pressure the spares now keep, whatever RAM is free, of each size
+  as many as were in use at once in the last 10 sweeps (`VICTORY_SEND_KEEP_SECONDS`; `0` is
+  the floor alone, as before), so a size shrinks only when it went unused for the whole
+  window, and at least what the window's busiest moment needed at once less what is in use
+  at the sweep, or the hot floor; only spares beyond that are held to `kept` scaled by the
+  share of 8 GiB of RAM that is free. Holding all of them to that scaled line brought the
+  churn back, since play leaves 0.1-0.8 GB free on that PC: 524 buffers made and 522 let go
+  in 300 s (19.5 GiB each way) against 7 and 6, card copies 3.4 to 5.0 ms. Send memory past
+  256 MiB (world load: one of 2112 MiB) is made at its own size and let go as soon as its
+  submission has run, never kept: kept, a burst's buffers held 640 MiB for the window on a
+  PC that paged heavily. From 64 to 256 MiB it is made in 64 MiB steps, not by doubles. All
+  go at critical commit as before, and the small host's cap (`kept`) is unchanged. Those
+  let go are released on a thread of their own (`victory-send-free`), not on the submitting
+  thread, and a line at the sweep says what was made and let go when anything was.
+
+- **The "unnamed" host private bytes were the card's memory, and the texture queue spent
+  the PC's commit on it.** On NVIDIA the card's memory the layer holds is mapped into the
+  process (write-combined private pages) and counted in its private bytes: in 160
+  memory maps of 16 runs on an RTX 5080 they were the card's use plus 0.54 GB, the 64 MiB
+  texture blocks among them. The texture queue fills the card to its line whatever the
+  PC's commit, so on a 32 GB PC private went 28.4 -> 33.1 GB in five minutes of walking
+  (card 12.4 -> 15.2 GB), the commit left fell to 0.3-2.4 GB and Windows grew the page
+  file during camera turns. The memory line names those pages now, and while the PC's
+  commit left (without the page file's growth) is under `VICTORY_TEXTURE_COMMIT_FLOOR_MB`
+  (4096; `0` as before) the texture line comes down by what it lacks: 256 MiB a second at
+  most, deeper only once the card followed and while texture blocks hold under 512 MiB
+  free (holes give no commit back), at most a quarter of the budget, back up 128 MiB a
+  second a GiB over the floor (`resource::next_cut`).
+
+## 2026-11-29, local time
+
+- **#1496, a refused first upload does not spend the window.** The first-upload window set
+  itself to the cap whole when its first request came in past the cap: the request was
+  refused, but the smaller faces of the same window were starved for the window's rest. A
+  refused request spends nothing now, and those faces still go. The past-budget guard that
+  shares this reproduction — first uploads fit a free range that exists now — is on main
+  already (`pool::texture_widest_free`).
+
+## 2026-11-28, local time
+
+- **#1520, small hosts of RAM: the L0 caches of ours scaled down, the windows cap back by
+  itself.** A 16 GB PC reached Windows' 8 GiB shared-memory cap in ~95 s of world load
+  (`0x8007000E` on a host command list): the launcher's under-24-GB auto of 85a529b was
+  lost when the script became a shim (22c6be2), and the L0 caches added since only know the
+  32 GiB line (`limited_host_ram`). New `residency::small_host_ram()` (< 24 GiB; unreadable
+  RAM is not small), and every default it sizes keeps its switch: the buffer pool off (a
+  64 MiB L0 block sits there until it is empty whole), `VICTORY_UPLOAD_POOL_MB` 128 (was
+  1024), `VICTORY_EXACT_POOL_MB` 64 (was 256), `VICTORY_BUFFERS_AHEAD` 512 (was 4096) with
+  its refill paused while the memory is pressured or commit critical, the submission send
+  spares 128 MiB (was 768) and trimmed by the sweep with the copy sources' spares. The
+  windows cap (`VICTORY_WINDOWS_BAR_MB`) is 3072 on a small host by itself again, at the
+  window reader in `shadow.rs`, so every start path gets it; an explicit value decides as
+  before. While the memory is short the spares keep a 16 MiB hot floor, all gone only when
+  commit is critical: on a 16 GB PC the pressure never clears, and wiping whole at 1 Hz
+  made each second's first copies wait for fresh allocations. `victory-gpu` lib suite
+  552 passed, 0 failed, 43 ignored (three new tests, one reshaped for the small host).
+
+- **The two-plane present fallbacks locked themselves out.** The three error paths of
+  `present_planes` — the composer not made (before and after a resize) and a composite
+  recording that failed — "dropped" the presenter by dropping the `&mut Option<Presenter>`
+  they had of it, which does nothing, and then recursed into `present_planes`, which locks
+  the presenter mutex again: the thread hung instead of showing the base plane
+  (`std::mem::drop` on a reference; three of Clippy's warnings). The mutex guard goes back
+  before the fallback now (`drop(presentation)`); the three warnings are gone, and with
+  them the last easy self-deadlock on the present path. Found reading the warnings of a
+  plain `cargo check` of the tree.
+
 ## 2026-11-25, Pacific time
 
 - **15:38, source verification.** The default `Play-VIctory.cmd` and its `fast` selector use the same local release. Its SHA-256 matches the build from `pareto-rtx-fast` at `fabb872`. The live window showed 81.4 ms/frame for an interval with 4,463 draws/frame. This observation has no controlled scene match.

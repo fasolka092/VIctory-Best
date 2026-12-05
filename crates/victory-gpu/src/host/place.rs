@@ -33,7 +33,9 @@
 //!
 //! Copies to memory that has no host copy yet are done as before: nothing on
 //! the card has read or written it. So are those of more than 8 MiB out of
-//! memory shaders do not write (streaming).
+//! memory shaders do not write (streaming). With `VICTORY_BVH_SIZE_COPY=1`,
+//! a small one out of the ray-tracing builder's compacted sizes is done when
+//! its list has run instead ([`late_size_copy`]).
 
 use super::*;
 use crate::shadow::Shadow;
@@ -47,17 +49,189 @@ pub(super) fn on() -> bool {
 const MOST: usize = 8 << 20;
 
 /// Since the last frame-rate line: copies at their place, their bytes, those
-/// out of a host copy, and texture copies out of one.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+/// out of a host copy, texture copies out of one, and fills that took a
+/// copy's bytes ([`forwards`]).
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// Constants read on the card directly from a placed copy's host copy.
 pub(super) static CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The buffers of placed constants ([`HostList::place_constant`]) that went
+/// back to the card's scratch pool once their list had run, and those still
+/// shown by a descriptor slot then, which were let go as before.
+pub(super) static PLACED_POOL: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Whether constant buffers reading bytes written earlier in the same list by
 /// [`HostList::place_copy`] are snapshotted on the GPU (`VICTORY_PLACED_CONSTANTS=0`: off).
 fn placed_constants() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| on() && std::env::var_os("VICTORY_PLACED_CONSTANTS").is_none_or(|v| v != "0"))
+}
+
+/// Sub-mode bitflags for `VICTORY_NARROW_BARRIERS` (off by default).
+///
+/// Accepts `1`/`all`/`on`/`true` to enable all paths, `0`/`off`/`false`/`none`
+/// (or empty/unset) to disable, or a comma-separated combination of
+/// `place`, `groups`, `legacy`, and `sync` to isolate individual paths.
+const NARROW_PLACE: u8 = 1 << 0;
+const NARROW_GROUPS: u8 = 1 << 1;
+const NARROW_LEGACY: u8 = 1 << 2;
+const NARROW_SYNC: u8 = 1 << 3;
+const NARROW_ALL: u8 = NARROW_PLACE | NARROW_GROUPS | NARROW_LEGACY | NARROW_SYNC;
+
+fn parse_narrow_barriers(raw: Option<&str>) -> u8 {
+    let Some(raw) = raw else {
+        return 0;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("0")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return 0;
+    }
+    if trimmed == "1"
+        || trimmed.eq_ignore_ascii_case("all")
+        || trimmed.eq_ignore_ascii_case("on")
+        || trimmed.eq_ignore_ascii_case("true")
+    {
+        return NARROW_ALL;
+    }
+    let mut mask = 0u8;
+    for token in trimmed.split([',', '+']) {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "place" => mask |= NARROW_PLACE,
+            "groups" => mask |= NARROW_GROUPS,
+            "legacy" => mask |= NARROW_LEGACY,
+            "sync" => mask |= NARROW_SYNC,
+            "all" | "1" => mask |= NARROW_ALL,
+            _ => {}
+        }
+    }
+    mask
+}
+
+/// Active sub-mode bitmask for `VICTORY_NARROW_BARRIERS`.
+pub(crate) fn narrow_mask() -> u8 {
+    static MASK: OnceLock<u8> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        let raw = std::env::var("VICTORY_NARROW_BARRIERS").ok();
+        parse_narrow_barriers(raw.as_deref())
+    })
+}
+
+/// Whether placed-copy barriers in `place.rs` are narrowed (`place` sub-mode).
+pub(crate) fn narrow_place() -> bool {
+    narrow_mask() & NARROW_PLACE != 0
+}
+
+/// Whether enhanced `Barrier()` groups in `list.rs`/`list/thin.rs` are narrowed (`groups` sub-mode).
+pub(crate) fn narrow_groups() -> bool {
+    narrow_mask() & NARROW_GROUPS != 0
+}
+
+/// Whether legacy buffer `ResourceBarrier` calls in `list.rs` are narrowed (`legacy` sub-mode).
+pub(crate) fn narrow_legacy() -> bool {
+    narrow_mask() & NARROW_LEGACY != 0
+}
+
+/// Whether console pipeline `sync()` calls in `list.rs` are narrowed (`sync` sub-mode).
+pub(crate) fn narrow_sync() -> bool {
+    narrow_mask() & NARROW_SYNC != 0
+}
+
+/// Since the last frame-rate line (when `VICTORY_NARROW_BARRIERS` is enabled):
+/// `[0]` place buffer barriers narrowed,
+/// `[1..4]` enhanced barrier groups (skipped, narrowed, global fallback),
+/// `[4..7]` legacy buffer barriers (skipped, narrowed, global fallback),
+/// `[7..9]` pipeline syncs (skipped, global).
+pub(crate) static NARROW_STATS: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+pub(super) fn log_narrow(frames: f64) {
+    let mask = narrow_mask();
+    if mask == 0 {
+        return;
+    }
+    let s: Vec<f64> = NARROW_STATS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "narrow barriers per frame (VICTORY_NARROW_BARRIERS mask={mask:#x}): place {:.1} narrowed; groups {:.1} skipped, {:.1} narrowed, {:.1} global; \
+         legacy_buf {:.1} skipped, {:.1} narrowed, {:.1} global; sync {:.1} skipped, {:.1} global",
+        s[0],
+        s[1],
+        s[2],
+        s[3],
+        s[4],
+        s[5],
+        s[6],
+        s[7],
+        s[8],
+    );
+}
+
+/// Whether the host D3D12 device supports Enhanced Barriers (`Options12`).
+pub(crate) fn enhanced_barriers(host: &Host) -> bool {
+    static ENHANCED: OnceLock<bool> = OnceLock::new();
+    *ENHANCED.get_or_init(|| {
+        let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+        // SAFETY: a feature structure of its size.
+        let known = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS12,
+                (&raw mut o).cast(),
+                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
+            )
+        };
+        known.is_ok() && o.EnhancedBarriersSupported.as_bool()
+    })
+}
+
+/// Emits enhanced buffer barriers scoped only to `barriers`.
+///
+/// # Safety
+/// `list` is open; every resource inside `barriers` is live for the list's run.
+unsafe fn buffer_barriers(list: &HostList, barriers: &[D3D12_BUFFER_BARRIER]) -> bool {
+    let Some(list7) = list.list7() else {
+        return false;
+    };
+    let group = [D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: barriers.len() as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pBufferBarriers: barriers.as_ptr(),
+        },
+    }];
+    // SAFETY: caller guarantees open list and live buffer resources.
+    unsafe { list7.Barrier(&group) };
+    NARROW_STATS[0].fetch_add(barriers.len() as u64, Ordering::Relaxed);
+    true
+}
+
+fn buf_barrier(
+    resource: &ID3D12Resource,
+    sync_before: D3D12_BARRIER_SYNC,
+    sync_after: D3D12_BARRIER_SYNC,
+    access_before: D3D12_BARRIER_ACCESS,
+    access_after: D3D12_BARRIER_ACCESS,
+) -> D3D12_BUFFER_BARRIER {
+    D3D12_BUFFER_BARRIER {
+        SyncBefore: sync_before,
+        SyncAfter: sync_after,
+        AccessBefore: access_before,
+        AccessAfter: access_after,
+        pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+        Offset: 0,
+        Size: u64::MAX,
+    }
+}
+
+/// Releases the cloned COM pointers held inside `ManuallyDrop` entries of `barriers`.
+fn drop_buf_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
+    for b in barriers {
+        // SAFETY: each entry was created with `ManuallyDrop::new(Some(resource.clone()))` once.
+        unsafe { std::mem::ManuallyDrop::drop(&mut b.pResource) };
+    }
 }
 
 /// What the CPU does at submission for a copy at its place in a list.
@@ -87,9 +261,10 @@ impl Placed {
     /// At submission, in the order of the steps: the list's upload memory
     /// takes the source's bytes and, if `free` (no flight in the air may write
     /// source or destination), title memory at the destination does. Gives
-    /// the bytes if it took them.
-    pub(super) fn prepare(&self, free: bool) -> Option<Vec<u8>> {
-        if !free && self.from.is_none() {
+    /// the bytes if it took them (always if `keep`), and whether title memory
+    /// holds them.
+    pub(super) fn prepare(&self, free: bool, keep: bool) -> Option<(Vec<u8>, bool)> {
+        if !free && self.from.is_none() && !keep {
             return None;
         }
         let mut bytes = vec![0u8; self.len];
@@ -100,13 +275,14 @@ impl Placed {
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to as *mut u8, self.len) };
         }
         if !free {
-            return None;
+            return Some((bytes, false));
         }
         copy_mapped(self.dst as *mut u8, bytes.as_ptr(), self.len, true);
         crate::watch::wrote(self.dst, self.len);
         // Title memory that is not all there was left alone.
         let mut there = vec![0u8; self.len];
-        (read_into(self.dst as *const u8, &mut there) && there == bytes).then_some(bytes)
+        let held = read_into(self.dst as *const u8, &mut there) && there == bytes;
+        Some((bytes, held))
     }
 }
 
@@ -119,12 +295,14 @@ pub(super) enum Waits {
     Yes,
 }
 
-/// Whether a step of `runs` reads one of `ranges` on the CPU.
-pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>) -> bool {
+/// Whether a step of `runs` reads one of `ranges` on the CPU (fills of
+/// `forwards` read a copy's bytes instead).
+pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>, forwards: &[Forward]) -> bool {
     join_ranges(&mut ranges, []);
-    runs.iter().any(|list| {
-        list.deferred().copies.iter().any(|step| match step {
-            &Step::Copy(_, src, len) | &Step::Fill(_, src, len, _) => touches(&ranges, src, src + len),
+    runs.iter().enumerate().any(|(n, list)| {
+        list.deferred().copies.iter().enumerate().any(|(i, step)| match step {
+            &Step::Copy(_, src, len) => touches(&ranges, src, src + len),
+            &Step::Fill(_, src, len, _) => !forwarded(forwards, n, i) && touches(&ranges, src, src + len),
             Step::Texture(staging) => {
                 let (at, len) = staging.memory();
                 touches(&ranges, at, at + len)
@@ -137,34 +315,100 @@ pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>) -> bo
     })
 }
 
+/// Fills of upload memory that read only bytes an earlier copy at its place
+/// in the submission put take the bytes the copy took at submission
+/// (`VICTORY_FORWARD_PLACED=1`; off by default: from title memory, as
+/// before). From title memory such a fill waited for flights that may write
+/// the copy's destination, although the copy stands over what they write
+/// (two of the three longest waits in one run). A copy out of a host copy
+/// counts where no flight may write its source: title memory there is what
+/// the wait would have found.
+pub(super) fn forward_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FORWARD_PLACED").is_some_and(|v| v == "1"))
+}
+
+/// A fill that takes its bytes from a copy at its place: each by its list's
+/// place in the submission and its own in the list; `at`, where in the copy
+/// the fill's bytes begin.
+pub(super) struct Forward {
+    pub(super) fill: (usize, usize),
+    pub(super) copy: (usize, usize),
+    pub(super) at: usize,
+}
+
+/// The fills of `runs` that read only what a copy at its place put in front
+/// of them, with no step between that writes there. `written`: what flights
+/// may write.
+pub(super) fn forwards(written: &[(usize, usize)], runs: &[&HostList]) -> Vec<Forward> {
+    let mut found = Vec::new();
+    if !on() || !forward_on() {
+        return found;
+    }
+    let mut standing = Standing::default();
+    for (n, list) in runs.iter().enumerate() {
+        for (i, step) in list.deferred().copies.iter().enumerate() {
+            match step {
+                &Step::Fill(_, src, len, _) => found.extend(standing.fill((n, i), src, len)),
+                &Step::Copy(dst, _, len) => standing.written(dst, len),
+                Step::Placed(p) => {
+                    let known = p.from.is_some() || !touches(written, p.src, p.src + p.len);
+                    standing.copy((n, i), p.dst, p.len, known);
+                }
+                Step::Run(_) => standing.0.clear(),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Copies at their place whose bytes stand, in the order of the steps:
+/// destination, its end, the copy.
+#[derive(Default)]
+struct Standing(Vec<(usize, usize, (usize, usize))>);
+
+impl Standing {
+    fn written(&mut self, dst: usize, len: usize) {
+        self.0.retain(|s| !(s.0 < dst + len && dst < s.1));
+    }
+
+    /// `known`: its bytes are known at submission.
+    fn copy(&mut self, copy: (usize, usize), dst: usize, len: usize, known: bool) {
+        self.written(dst, len);
+        if known && len > 0 {
+            self.0.push((dst, dst + len, copy));
+        }
+    }
+
+    fn fill(&self, fill: (usize, usize), src: usize, len: usize) -> Option<Forward> {
+        let &(dst, _, copy) = self.0.iter().find(|s| len > 0 && s.0 <= src && src + len <= s.1)?;
+        Some(Forward { fill, copy, at: src - dst })
+    }
+}
+
+/// Whether step `i` of the `n`th list is a fill of `forwards`.
+pub(super) fn forwarded(forwards: &[Forward], n: usize, i: usize) -> bool {
+    forwards.iter().any(|f| f.fill == (n, i))
+}
+
 /// Everything recorded so far is done, and seen, before what follows.
 ///
 /// # Safety
 /// An open list.
-unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
-    static ENHANCED: OnceLock<bool> = OnceLock::new();
-    let enhanced = *ENHANCED.get_or_init(|| {
-        let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
-        // SAFETY: a feature structure of its size.
-        let known = unsafe {
-            host.device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS12,
-                (&raw mut o).cast(),
-                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
-            )
-        };
-        known.is_ok() && o.EnhancedBarriersSupported.as_bool()
-    });
+unsafe fn wait_for_all(host: &Host, list: &HostList) {
+    let enhanced = enhanced_barriers(host);
     // SAFETY: the caller's.
     unsafe {
-        if enhanced && let Ok(list) = list.cast::<ID3D12GraphicsCommandList7>() {
+        if enhanced && let Some(list7) = list.list7() {
             let all = [D3D12_GLOBAL_BARRIER {
                 SyncBefore: D3D12_BARRIER_SYNC_ALL,
                 SyncAfter: D3D12_BARRIER_SYNC_ALL,
                 AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
                 AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
             }];
-            list.Barrier(&[D3D12_BARRIER_GROUP {
+            crate::barstat::enhanced(1, 0, 0);
+            list7.Barrier(&[D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_GLOBAL,
                 NumBarriers: 1,
                 Anonymous: D3D12_BARRIER_GROUP_0 {
@@ -192,14 +436,68 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
                 }),
             },
         };
-        list.ResourceBarrier(&[alias, uav]);
+        crate::barstat::rb(&list.list, &[alias, uav]);
     }
 }
 
 /// The host copy of `[src, src + len)` if shaders write it: what it holds at
 /// a place in a list is not what title memory holds at submission.
 fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
-    crate::shadow::peek(src as u64, len as u64).filter(|s| s.written() && !s.in_place())
+    crate::shadow::peek(src as u64, len as u64).filter(|s| owned(s.written(), s.in_place(), s.stores_kept(), by_address_sources()))
+}
+
+/// `VICTORY_BVH_SIZE_COPY=1` (off unless asked for): a source that shaders
+/// store in by address without declaring it (the ray-tracing structure
+/// builder's compacted sizes, which the title copies from where the builder
+/// put them to its own structures in the same list) is copied out of its host
+/// copy on the card at the copy's place, as a declared one is. Off, such a
+/// source counts as the title's CPU's, and the copy takes the bytes title
+/// memory has at submission: the sizes from before the builder stored them.
+pub(crate) fn by_address_sources() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_SIZE_COPY").is_some_and(|v| v == "1"))
+}
+
+/// Whether a source's host copy is the shaders' ([`shaders_own`]): written by
+/// declared shader writes, or (`by_address`, [`by_address_sources`]) stored in
+/// by address; never one that is title memory itself. Pure, for testing.
+fn owned(written: bool, in_place: bool, stores_kept: bool, by_address: bool) -> bool {
+    !in_place && (written || (by_address && stores_kept))
+}
+
+/// With [`by_address_sources`]: a copy of at most this many bytes out of a
+/// buffer the builder stores in by address, into memory without a host copy,
+/// goes behind the list ([`late_size_copy`]).
+const LATE_MOST: usize = 64;
+
+/// `VICTORY_BVH_SIZE_COPY=1`: whether a copy that cannot be placed is one of
+/// the builder's sizes into memory the card does not hold (the title's own
+/// objects, which its CPU reads): then it is done when the list has run, as a
+/// bottom-of-pipe write, from title memory, which by then has what the card
+/// stored. Otherwise it stays at submission.
+pub(crate) fn late_size_copy(dst: usize, src: usize, len: usize) -> bool {
+    if !by_address_sources() || len > LATE_MOST {
+        return false;
+    }
+    let dst_copy = crate::shadow::peek(dst as u64, len as u64).is_some_and(|s| !s.in_place());
+    let source = crate::shadow::peek(src as u64, len as u64).map(|s| (s.written(), s.in_place(), s.stores_kept()));
+    late(true, len, dst_copy, source, || crate::memory::in_size_pages(src as u64, len as u64))
+}
+
+/// [`late_size_copy`] of what was found: the switch, the length, whether the
+/// destination has a host copy (not in place), the source's host copy
+/// (written, in place, stores kept) if it has one, and whether its range lies
+/// in the builder's size pages. Pure, for testing.
+fn late(on: bool, len: usize, dst_copy: bool, source: Option<(bool, bool, bool)>, in_size_pages: impl FnOnce() -> bool) -> bool {
+    if !on || len > LATE_MOST || dst_copy {
+        return false;
+    }
+    match source {
+        // (A size the builder stored there comes back with the landing of its
+        // list: `crate::memory::small` declares it.)
+        None => in_size_pages(),
+        Some((written, in_place, kept)) => owned(written, in_place, kept, true),
+    }
 }
 
 impl HostList {
@@ -227,9 +525,53 @@ impl HostList {
         let at = to.offset(dst as u64);
         // What the title's CPU wrote around and under it so far goes first.
         to.refresh(self, dst as u64, len as u64);
+        let narrow = narrow_place() && enhanced_barriers(host);
         // SAFETY (both): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
-        unsafe { wait_for_all(host, &self.list) };
+        if narrow {
+            let mut pre = Vec::with_capacity(2);
+            if let Some(from) = &own {
+                if from.buffer.as_raw() == to.buffer.as_raw() {
+                    pre.push(buf_barrier(
+                        &to.buffer,
+                        D3D12_BARRIER_SYNC_ALL,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_ACCESS_COMMON,
+                        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                    ));
+                } else {
+                    pre.push(buf_barrier(
+                        &from.buffer,
+                        D3D12_BARRIER_SYNC_ALL,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_ACCESS_COMMON,
+                        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                    ));
+                    pre.push(buf_barrier(
+                        &to.buffer,
+                        D3D12_BARRIER_SYNC_ALL,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_ACCESS_COMMON,
+                        D3D12_BARRIER_ACCESS_COPY_DEST,
+                    ));
+                }
+            } else {
+                pre.push(buf_barrier(
+                    &to.buffer,
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_SYNC_COPY,
+                    D3D12_BARRIER_ACCESS_COMMON,
+                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                ));
+            }
+            let ok = unsafe { buffer_barriers(self, &pre) };
+            drop_buf_barriers(&mut pre);
+            if !ok {
+                unsafe { wait_for_all(host, self) };
+            }
+        } else {
+            unsafe { wait_for_all(host, self) };
+        }
         match (&own, &scratch) {
             (Some(from), _) => {
                 from.refresh(self, src as u64, len as u64);
@@ -240,8 +582,37 @@ impl HostList {
                     };
                     unsafe {
                         self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
-                        self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                        wait_for_all(host, &self.list);
+                        if narrow {
+                            let mut mid = [
+                                buf_barrier(
+                                    &between,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                                ),
+                                buf_barrier(
+                                    &to.buffer,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                                ),
+                            ];
+                            let ok = buffer_barriers(self, &mid);
+                            drop_buf_barriers(&mut mid);
+                            if !ok {
+                                crate::barstat::rb(&self.list, &[transition(
+                                    &between,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                )]);
+                                wait_for_all(host, self);
+                            }
+                        } else {
+                            crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                            wait_for_all(host, self);
+                        }
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
@@ -254,7 +625,38 @@ impl HostList {
             },
             (None, None) => return false,
         }
-        unsafe { wait_for_all(host, &self.list) };
+        if narrow {
+            let mut post = Vec::with_capacity(2);
+            post.push(buf_barrier(
+                &to.buffer,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_ACCESS_COPY_DEST,
+                D3D12_BARRIER_ACCESS_COMMON,
+            ));
+            // Order subsequent writes to `from.buffer` after this copy finishes reading it (WAR).
+            if let Some(from) = &own
+                && from.buffer.as_raw() != to.buffer.as_raw()
+            {
+                post.push(buf_barrier(
+                    &from.buffer,
+                    D3D12_BARRIER_SYNC_COPY,
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                    D3D12_BARRIER_ACCESS_COMMON,
+                ));
+            }
+            // SAFETY: an open list; live destination (and source) buffers.
+            let ok = unsafe { buffer_barriers(self, &post) };
+            drop_buf_barriers(&mut post);
+            if !ok {
+                // SAFETY: an open list.
+                unsafe { wait_for_all(host, self) };
+            }
+        } else {
+            // SAFETY: an open list.
+            unsafe { wait_for_all(host, self) };
+        }
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
@@ -311,26 +713,35 @@ impl HostList {
             (from, slot)
         };
         if cbv_slot.is_none() {
-            let cap = alloc.max(64 << 10);
-            let buf = host.uav_buffer(cap)?;
+            // From the card's scratch pool (it writes what it reads, before
+            // it reads it); the list gives it back once it has run
+            // ([`HostList::placed_common`]). Each list made one of its own
+            // before, and waited for it to be resident and mapped.
+            let cap = uav_pool::uav_bucket_size(alloc.max(64 << 10));
+            let buf = uav_pool::take_uav(host, cap)?;
             name(&buf, || "placed constants on the card".into());
-            let old = {
+            let unused = {
                 let mut deferred = self.deferred();
                 match deferred.placed_cbv.as_mut() {
                     Some((existing, existing_cap, used)) if *used + alloc <= *existing_cap => {
                         let at = *used;
                         *used += alloc;
                         cbv_slot = Some((existing.clone(), at, true));
-                        None
+                        Some(buf)
                     }
                     _ => {
                         cbv_slot = Some((buf.clone(), 0, false));
-                        deferred.placed_cbv.replace((buf, cap, alloc)).map(|(b, _, _)| b)
+                        // (The one before stays the list's until it is reset.)
+                        deferred.placed_uavs.push((buf.clone(), cap));
+                        deferred.placed_cbv = Some((buf, cap, alloc));
+                        None
                     }
                 }
             };
-            if let Some(old) = old {
-                self.keep(&old);
+            // Another thread of the list's filled one meanwhile: this one is
+            // as it came, in the common state, and no list has named it.
+            if let Some(buf) = unused {
+                uav_pool::give_uavs(vec![(buf, cap)]);
             }
         }
         let (cbv_buf, at, was_used) = cbv_slot?;
@@ -339,15 +750,15 @@ impl HostList {
         // `at..at + len` fits in `cbv_buf`.
         unsafe {
             if was_used {
-                self.list.ResourceBarrier(&[transition(
+                crate::barstat::rb(&self.list, &[transition(
                     &cbv_buf,
                     D3D12_RESOURCE_STATE_GENERIC_READ,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 )]);
             }
-            wait_for_all(host, &self.list);
+            wait_for_all(host, self);
             self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
-            self.list.ResourceBarrier(&[transition(
+            crate::barstat::rb(&self.list, &[transition(
                 &cbv_buf,
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -370,27 +781,189 @@ impl HostList {
         let between = self.between(host, len as u64)?;
         from.refresh(self, src as u64, len as u64);
         STATS[3].fetch_add(1, Ordering::Relaxed);
+        let narrow = narrow_place() && enhanced_barriers(host);
         // SAFETY: an open list; live buffers, ranges inside them.
         unsafe {
-            wait_for_all(host, &self.list);
-            self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
-            self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-            wait_for_all(host, &self.list);
+            if narrow {
+                let mut pre = [buf_barrier(
+                    &from.buffer,
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_SYNC_COPY,
+                    D3D12_BARRIER_ACCESS_COMMON,
+                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                )];
+                let ok = buffer_barriers(self, &pre);
+                drop_buf_barriers(&mut pre);
+                if !ok {
+                    wait_for_all(host, self);
+                }
+                self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
+                let mut post = [
+                    buf_barrier(
+                        &between,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_ACCESS_COPY_DEST,
+                        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                    ),
+                    // Order subsequent writes to `from.buffer` after this copy finishes reading it (WAR).
+                    buf_barrier(
+                        &from.buffer,
+                        D3D12_BARRIER_SYNC_COPY,
+                        D3D12_BARRIER_SYNC_ALL,
+                        D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                        D3D12_BARRIER_ACCESS_COMMON,
+                    ),
+                ];
+                let ok = buffer_barriers(self, &post);
+                drop_buf_barriers(&mut post);
+                if !ok {
+                    crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    wait_for_all(host, self);
+                }
+            } else {
+                wait_for_all(host, self);
+                self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
+                crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                wait_for_all(host, self);
+            }
         }
         Some(between)
     }
 
     /// A buffer on the card for this recording alone.
-    fn between(&self, host: &Host, len: u64) -> Option<ID3D12Resource> {
-        let buffer = host.uav_buffer(len.next_multiple_of(1 << 16))?;
+    pub(super) fn between(&self, host: &Host, len: u64) -> Option<ID3D12Resource> {
+        let size = uav_pool::uav_bucket_size(len);
+        let buffer = uav_pool::take_uav(host, size)?;
         name(&buffer, || "bytes between copies".into());
-        self.keep(&buffer);
+        self.deferred().between_uavs.push((buffer.clone(), size));
         Some(buffer)
     }
+
+    /// Before the list closes: the buffers of [`HostList::place_constant`]
+    /// go back to the common state, as those of [`HostList::between`] do,
+    /// and to the card's scratch pool once the list has run
+    /// ([`placed_back`]). With `VICTORY_CLOSE_LEAN=2` the move is left out:
+    /// a buffer decays to common when its submission finishes.
+    pub(super) fn placed_common(&self) {
+        let placed = {
+            let mut deferred = self.deferred();
+            deferred.placed_cbv = None;
+            std::mem::take(&mut deferred.placed_uavs)
+        };
+        if placed.is_empty() {
+            return;
+        }
+        if close_lean() < 2 {
+            let barriers: Vec<D3D12_RESOURCE_BARRIER> = placed
+                .iter()
+                .map(|(b, _)| transition(b, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_COMMON))
+                .collect();
+            // SAFETY: an open list and live buffers this recording left in
+            // `GENERIC_READ` (every placed constant ends with that move).
+            unsafe { crate::barstat::rb(&self.list, &barriers) };
+        }
+        self.deferred().placed_done.extend(placed);
+    }
+}
+
+/// The buffers of placed constants of a list that was reset (its submissions
+/// have run, or [`uav_pool::retire_uavs`] waits for them): back to the card's
+/// scratch pool if nothing else holds them, else let go as before. A
+/// descriptor slot that showed the constants holds its buffer until the slot
+/// is written again (`HostHeap::keep_ref`): such a one is not given to
+/// another list while the slot may still be read.
+pub(super) fn placed_back(done: Vec<(ID3D12Resource, u64)>) {
+    if done.is_empty() {
+        return;
+    }
+    let (free, held): (Vec<_>, Vec<_>) = done.into_iter().partition(|(b, _)| references(b) == 1);
+    PLACED_POOL[0].fetch_add(free.len() as u64, Ordering::Relaxed);
+    PLACED_POOL[1].fetch_add(held.len() as u64, Ordering::Relaxed);
+    uav_pool::retire_uavs(free);
+    drop(held);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Forward, Standing};
+
+    #[test]
+    fn a_size_copy_goes_behind_its_list_only_when_each_condition_holds() {
+        use super::late;
+        let yes = || true;
+        let no = || false;
+        // Switch off.
+        assert!(!late(false, 8, false, None, yes));
+        // Longer than a size.
+        assert!(!late(true, 65, false, None, yes));
+        assert!(late(true, 64, false, None, yes));
+        // The destination has a host copy (not in place).
+        assert!(!late(true, 8, true, None, yes));
+        // No source copy: only out of the builder's size pages.
+        assert!(!late(true, 8, false, None, no));
+        assert!(late(true, 8, false, None, yes));
+        // A source copy: the shaders' (written or stores kept), never in place;
+        // the size pages are not asked.
+        assert!(late(true, 8, false, Some((false, false, true)), no));
+        assert!(late(true, 8, false, Some((true, false, false)), no));
+        assert!(!late(true, 8, false, Some((false, false, false)), yes));
+        assert!(!late(true, 8, false, Some((true, true, true)), yes));
+    }
+
+    #[test]
+    fn by_address_sources_are_the_shaders_only_when_asked() {
+        // (written, in place, stores kept, switch)
+        assert!(super::owned(true, false, false, false));
+        assert!(!super::owned(true, true, false, false));
+        assert!(!super::owned(false, false, true, false));
+        assert!(super::owned(false, false, true, true));
+        assert!(!super::owned(false, true, true, true));
+        assert!(!super::owned(false, false, false, true));
+    }
+
+    #[test]
+    fn narrow_barriers_submode_parsing() {
+        use super::{NARROW_ALL, NARROW_GROUPS, NARROW_LEGACY, NARROW_PLACE, NARROW_SYNC, parse_narrow_barriers};
+        assert_eq!(parse_narrow_barriers(None), 0);
+        assert_eq!(parse_narrow_barriers(Some("")), 0);
+        assert_eq!(parse_narrow_barriers(Some("0")), 0);
+        assert_eq!(parse_narrow_barriers(Some("off")), 0);
+        assert_eq!(parse_narrow_barriers(Some("none")), 0);
+        assert_eq!(parse_narrow_barriers(Some("1")), NARROW_ALL);
+        assert_eq!(parse_narrow_barriers(Some("all")), NARROW_ALL);
+        assert_eq!(parse_narrow_barriers(Some("place")), NARROW_PLACE);
+        assert_eq!(parse_narrow_barriers(Some("groups")), NARROW_GROUPS);
+        assert_eq!(parse_narrow_barriers(Some("legacy")), NARROW_LEGACY);
+        assert_eq!(parse_narrow_barriers(Some("sync")), NARROW_SYNC);
+        assert_eq!(parse_narrow_barriers(Some("place, sync")), NARROW_PLACE | NARROW_SYNC);
+        assert_eq!(parse_narrow_barriers(Some("GROUPS+legacy")), NARROW_GROUPS | NARROW_LEGACY);
+    }
+
+    /// A fill takes a copy's bytes only if all it reads is that copy's, and
+    /// nothing wrote over them in between.
+    #[test]
+    fn fills_take_the_bytes_of_the_copy_in_front() {
+        let found = |s: &Standing, src, len| s.fill((9, 9), src, len).map(|f: Forward| (f.copy, f.at));
+        let mut s = Standing::default();
+        assert_eq!(found(&s, 2000, 8), None);
+        s.copy((0, 1), 2000, 64, true);
+        assert_eq!(found(&s, 2000, 64), Some(((0, 1), 0)));
+        assert_eq!(found(&s, 2032, 16), Some(((0, 1), 32)));
+        assert_eq!(found(&s, 2032, 64), None);
+        assert_eq!(found(&s, 1990, 16), None);
+        // A later copy over part of it: the bytes there are its.
+        s.copy((1, 0), 2040, 8, true);
+        assert_eq!(found(&s, 2000, 8), None);
+        assert_eq!(found(&s, 2040, 8), Some(((1, 0), 0)));
+        // One whose source flights may write.
+        s.copy((1, 1), 2040, 8, false);
+        assert_eq!(found(&s, 2040, 8), None);
+        s.copy((1, 2), 3000, 16, true);
+        s.written(3008, 1);
+        assert_eq!(found(&s, 3000, 4), None);
+    }
+
     /// What copies with two sides cost to make (ignored: a measurement for
     /// `VICTORY_CARD_ALL`): buffers of 64 KiB on the card and in the PC's
     /// memory.
@@ -419,7 +992,7 @@ mod tests {
 
     #[test]
     fn place_constant_reads_what_place_copy_wrote() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        use crate::memcalls::sys::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
         let Some(host) = super::host() else {
             return;
         };
@@ -466,6 +1039,64 @@ mod tests {
         let expected = unsafe { std::slice::from_raw_parts(src as *const u8, 512) };
         assert_eq!(got, expected);
         crate::shadow::unregister(0x501a_ce01, base as u64);
+        // SAFETY: `base` was allocated with `VirtualAlloc` and `list` has finished.
+        unsafe {
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
+
+    /// The buffers placed constants are snapshotted into come from the card's scratch pool
+    /// and go back to it once their list has run and was reset; one that something else
+    /// still holds (a descriptor slot that shows the constants) is let go as before.
+    #[test]
+    fn placed_constants_buffers_go_back_to_the_card_pool_once_their_list_has_run() {
+        use std::sync::atomic::Ordering;
+        use windows::core::Interface;
+        use crate::memcalls::sys::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        let Some(host) = super::host() else {
+            return;
+        };
+        if !super::uav_pool::uav_pool() {
+            return;
+        }
+        const LEN: usize = 1 << 20;
+        // A size no other test asks the pool for: its bucket is 256 KiB.
+        const N: usize = 160 << 10;
+        const BUCKET: u64 = 256 << 10;
+        assert_eq!(super::uav_pool::uav_bucket_size(N as u64), BUCKET);
+        // SAFETY: a fresh page-aligned allocation for the test.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert!(base != 0);
+        let (src, dst) = (base + 4096, base + (512 << 10));
+        // SAFETY: `src..src + N` is committed read-write memory.
+        unsafe { std::ptr::write_bytes(src as *mut u8, 0x5a, N) };
+        crate::shadow::register(0x501a_ce02, base as u64, LEN as u64);
+        let _shadow = crate::shadow::find(dst as u64, N as u64).expect("a host copy of the registered buffer");
+        let list = host.new_list().unwrap();
+        assert!(list.place_copy(dst, src, N));
+        let (held, _) = list.place_constant(dst, N).expect("the first snapshot");
+        // Past what is left of the first buffer: a second one.
+        let (freed, _) = list.place_constant(dst, N).expect("the second snapshot");
+        let (held_raw, freed_raw) = (held.as_raw() as usize, freed.as_raw() as usize);
+        assert_ne!(held_raw, freed_raw);
+        // SAFETY: live buffers.
+        assert_eq!(unsafe { (held.GetDesc().Width, freed.GetDesc().Width) }, (BUCKET, BUCKET));
+        // `held` stands for a descriptor slot that still shows its constants.
+        drop(freed);
+        list.close();
+        host.execute(&[&list]);
+        assert_eq!(host.log_messages(), None, "both moved back to common at the close");
+        list.reset();
+        // (Back once every submission started before has finished.)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !super::uav_pool::spare_holds(freed_raw, BUCKET) && std::time::Instant::now() < deadline {
+            super::uav_pool::drain_retired_uavs(super::FINISHED.load(Ordering::Acquire));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(super::uav_pool::spare_holds(freed_raw, BUCKET), "the one nothing holds is back in the pool");
+        assert!(!super::uav_pool::spare_holds(held_raw, BUCKET), "the one a slot holds is not");
+        drop(held);
+        crate::shadow::unregister(0x501a_ce02, base as u64);
         // SAFETY: `base` was allocated with `VirtualAlloc` and `list` has finished.
         unsafe {
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
