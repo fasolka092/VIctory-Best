@@ -70,12 +70,12 @@ pub(crate) fn on() -> bool {
     mode() != Mode::Off
 }
 
-/// Tests: the refreshes write into a window when one is open, whatever the
-/// environment says (the take, which reads [`mode`], stays as it says).
-/// The test's own thread only: the other tests running beside it, their
-/// refreshes on, wrote into its window (and past it).
 #[cfg(test)]
 thread_local! {
+    /// Tests: the refreshes write into a window when one is open, whatever the
+    /// environment says (the take, which reads [`mode`], stays as it says).
+    /// The test's own thread only: the other tests running beside it, their
+    /// refreshes on, wrote into its window (and past it).
     static FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
