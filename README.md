@@ -17,8 +17,8 @@
 VIctory-Best runs an Xbox Series title natively on Windows from files **you** supply: it loads the console
 build, provides the system services it calls, and translates its GPU work and native shader code to Direct3D 12.
 It is a fork of [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (the *foxhound* line of
-[VIctory](https://github.com/Marvisak/VIctory)), brought up to its 2026-11-28 batch of community fixes, with fixes
-and features tested on an RTX 50-series card. It is tuned for the **Series X profile with native 1440p output**.
+[VIctory](https://github.com/Marvisak/VIctory)), brought up to its 2026-12-01 state (`b97efa76`, with **hardware
+ray tracing**), with fixes and features tested on an RTX 50-series card. It is tuned for the **Series X profile with native 1440p output**.
 
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
 > title. This project is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
@@ -32,7 +32,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **Read-only game folder** | the title can no longer write into your dump; saves, caches and logs go elsewhere |
 | 🟩 | **High-performance GPU picked** | on PCs with an integrated GPU beside the RTX card, the layer runs on the RTX card |
 | 🟩 | **Console early-depth test off** | character faces were left out with it on |
-| 🟩 | **`VICTORY_WAVE_WIDE=last`** | 20 more compute programs written for 64-lane waves now run on NVIDIA's 32-lane waves (hair shadows, particles, decal trails) |
+| 🟩 | **`VICTORY_WAVE_WIDE=last`** (until 2026-12-05; since then VIctory-NVIDIA's `VICTORY_WAVE_WIDE_FALLBACK`, on by default, does the same and more) | 20 more compute programs written for 64-lane waves now run on NVIDIA's 32-lane waves (hair shadows, particles, decal trails) |
 | 🟩 | **Ray tracing, lite mode** (`VICTORY_RT_LITE=1`) | the title's ray-traced shadows and reflections, with the light estimate for the indirect light: the costliest rays left out |
 | 🟩 | **Native 16-bit buffer stores** | Shader Model 6.2 16-bit stores instead of pairs of atomics |
 | 🟩 | **mimalloc** in release builds | the submitting thread spent 6 % of its time in the system heap, now about 1 % |
@@ -61,7 +61,9 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **Frame generation stays on beside a video in the world** (VIctory-NVIDIA `9e61270f` by trustno1-coder) | a television or screen playing a Bink video kept frame generation off for as long as it played, during ordinary play; now only a full-screen movie (no 3D scene upscaled in the last 250 ms) turns it off |
 | 🟩 | **A lost graphics card says why in the log** (VIctory-NVIDIA `a5a0f331` by trustno1-coder) | when the driver removes or resets the card (`0x887A0005`, "the GPU device instance has been suspended"), the log ends with `device removed: <reason>` and the faulting address the driver kept; before, a release build's log stopped at the first failing call (often `no shared buffer`) with no reason |
 | 🟩 | **The title's motion blur is left out by default** (as ProjectLeonida/mandy `504ea0e41` and voidopcode/vilocity `a0aa988`) | its tile passes paste blocks of an older picture over the screen at some camera cuts and turns; its first pass, the downsample (`CS_MotionBlurDownSample*`, four programs), is left out, so the later passes blur nothing. `--set VICTORY_MOTION_BLUR=1` keeps it |
-
+| 🟩 | **Hardware ray tracing** (VIctory-NVIDIA `b97efa76`, its PR #3706 by dyshay: DXR 1.1 structures built for the title's `XboxBvhBuilder` calls, the shaders' walks through them lifted to `RayQuery`) | F1 **RAY TRACING** (or `VICTORY_BVH_BUILDER=1`) now runs on the card's ray tracing cores where it has DXR 1.1: on the RTX 5070 Ti 14 programs' walks all lifted, about 8,000 bottom-level and 5 top-level structures live. `VICTORY_RT_HARDWARE=0` keeps the old walk in compute shaders |
+| 🟩 | **The culling of pre-skinned meshlets against the last frame is left out** (`meshlet_culling:CS_BatchCullPreSkinnedMeshlets_Prev`) | since the merge above the card hung in it (`0x887A0006`) within about two minutes in 6 of 9 runs, ray tracing on and off; without it no hang in 5 runs of 5-8 minutes and the characters whole (the culling against the current frame still runs). Why it hangs is not known yet. `--set VICTORY_SKINNED_PREV_CULL=1` keeps it |
+| 🟩 | **`victory run` can take the `victory play` defaults** (`VICTORY_PLAY_DEFAULTS=1`) | a launcher that sets fewer switches than `play` got another shader cache key than the preload: every shader translated again and 2,300 pipelines compiled while playing, the first minutes at under 1 fps |
 ## Measured
 
 One PC: Windows 11, Ryzen 7 9800X3D, 32 GB RAM, **GeForce RTX 5070 Ti 16 GB**; Xbox Series build v1.0.2.1 of the
@@ -72,7 +74,9 @@ title, Series X profile, native 2560x1440 output, DLSS Quality, release build.
 | Without ray tracing, the console's 30 fps cap (`VICTORY_FRAME_INTERVAL_MS=33.333`), opening scenes | **30 fps steady**: median frame 33.3 ms, p99 34.1 ms, 0.03 % of frames over 100 ms (6 minutes, 2026-11-30) |
 | Without ray tracing, open world | 20-30 fps by the scene (7,000-12,000 draws a frame) |
 | DLSS Frame Generation 2x | 50-65 fps shown (25-34 rendered) |
-| Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow |
+| Ray tracing, lite mode | 20-25 fps once the scene's structures are built; the first 2-5 minutes in a new place are slow (before 2026-12-05) |
+| Without ray tracing, opening scenes, after the merge of 2026-12-05 | **30.3 fps**: median 33.2 ms, p99 37.0 ms, 0.5 % of frames over 50 ms (two runs of 4 minutes in the world) |
+| Hardware ray tracing (F1 RAY TRACING), opening scenes, 2026-12-05 | **22-26 fps**: median 44-37 ms, p99 52-72 ms; 20 fps in the crowded prison hall (11,000 draws), 28 in the office; memory is tight (below) |
 
 The first start of each new `victory.exe` makes every shader before the game, by itself, in a **"Getting ready"
 window** with the step, a bar and the time left: on the PC above **0.9 min** with nothing made yet (a new player), **9.4 min** after an update on a PC with many
@@ -185,15 +189,20 @@ Diagnostics build (frame timelines, captures, GPU timing):
 | `-More @{VICTORY_FRAME_INTERVAL_MS='33.333'}` | a steady 30 fps cap with the title's own 30 fps timing, as the console (recommended) |
 | `-More @{VICTORY_FRAME_INTERVAL_MS='25'}` | the title's own 40 fps mode: its game time follows the real frame time up to 40 fps (at its stock 30 setting it counts at least 1/30 s per frame) |
 | `-More @{VICTORY_BVH_BUILDER='1'; VICTORY_RT_LITE='1'}` | ray tracing, lite mode |
-| `-More @{VICTORY_BVH_BUILDER='1'}` | ray tracing, all of it (slowest) |
+| `-More @{VICTORY_BVH_BUILDER='1'}` | ray tracing, all of it: on the card's ray tracing cores where it has DXR 1.1 (`VICTORY_HW_RT=1` is set by itself), in compute shaders elsewhere |
+| `-More @{VICTORY_BVH_BUILDER='1'; VICTORY_RT_HARDWARE='0'}` | ray tracing in compute shaders even on an RTX card (slowest) |
 
 In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate cap; saved to
 `victory-settings.txt`), **F3** shows statistics. Each run writes a log to `%LOCALAPPDATA%\victory\logs`.
 
 ## Known issues
 
-- Ray tracing is emulated in compute shaders: the title's structure builder is slow in the first minutes in a new
-  place. A hardware (DXR) path is not there yet.
+- Hardware ray tracing is new here (2026-12-05) and measured on one PC only: 22-26 fps on an RTX 5070 Ti with 32 GB,
+  with stutter (a quarter of the frames over 50 ms) where memory runs short; the PC's memory is nearly all taken
+  (the process holds about 35 GB with the page file) and the card's 16 GB are full. Cards without DXR 1.1 run the
+  older walk in compute shaders, slow in the first minutes in a new place.
+- The culling of pre-skinned meshlets against the last frame is left out, as the card hung in it (see the fixes
+  above); the cause is still looked for.
 - The layer's own CPU work per frame (keeping the title's memory and the GPU's in step) sets the frame rate; the
   GPU is idle for part of each frame.
 - In cutscenes a model may show white for 2-4 seconds before its textures arrive on a 32 GB PC with Windows' own page
