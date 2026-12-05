@@ -60,6 +60,7 @@ and features tested on an RTX 50-series card. It is tuned for the **Series X pro
 | 🟩 | **No DLAA on the Series S profile**: its 1920x1080 picture runs at DLSS quality, the game's own 1280x720 (VIctory-NVIDIA `de218156`, `e221b34c` by Nick Bell, `8d520acf` by Manley.B) | the Series S game has no memory room for a 1920x1080 scene: it stopped during the boot screens at every start (`0x80000003` at `+0x2219650`), and once saved in F1 (SERIES S PICTURE 1920X1080) at every start after; also Series X with a 2160p output |
 | 🟩 | **Frame generation stays on beside a video in the world** (VIctory-NVIDIA `9e61270f` by trustno1-coder) | a television or screen playing a Bink video kept frame generation off for as long as it played, during ordinary play; now only a full-screen movie (no 3D scene upscaled in the last 250 ms) turns it off |
 | 🟩 | **A lost graphics card says why in the log** (VIctory-NVIDIA `a5a0f331` by trustno1-coder) | when the driver removes or resets the card (`0x887A0005`, "the GPU device instance has been suspended"), the log ends with `device removed: <reason>` and the faulting address the driver kept; before, a release build's log stopped at the first failing call (often `no shared buffer`) with no reason |
+| 🟩 | **The title's motion blur is left out by default** (as ProjectLeonida/mandy `504ea0e41` and voidopcode/vilocity `a0aa988`) | its tile passes paste blocks of an older picture over the screen at some camera cuts and turns; its first pass, the downsample (`CS_MotionBlurDownSample*`, four programs), is left out, so the later passes blur nothing. `--set VICTORY_MOTION_BLUR=1` keeps it |
 
 ## Measured
 
@@ -198,8 +199,8 @@ In the game: **F1** opens the settings menu (DLSS, frame generation, frame rate 
 - In cutscenes a model may show white for 2-4 seconds before its textures arrive on a 32 GB PC with Windows' own page
   file (see Set up, step 4); in crowded shots (the beach) it may still take a second or two.
 - The black ground up close is fixed (2026-11-30); a black texture elsewhere now and then is not ruled out yet.
-- For a moment at some camera cuts, blocks of an older picture lie over the screen (likely the title's motion blur; not
-  checked yet).
+- For a moment at some camera cuts, blocks of an older picture lay over the screen: the title's motion blur is left out
+  since 2026-12-05 for that (see the fixes above); our own runs did not catch the blocks with or without it.
 - A face in a cutscene may still show coloured blocks in some runs.
 - The title takes nearly all of a 32 GB PC's memory.
 
