@@ -662,7 +662,10 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if matches!(cli.command, Command::Shaders { .. } | Command::Warm { .. } | Command::Preload { .. }) {
         let named_cache = std::env::var_os("VICTORY_CACHE_DIR").is_some();
-        play::apply_defaults();
+        // (`VICTORY_PLAY_DEFAULTS=0`: for a launcher whose `run` takes none of them.)
+        if std::env::var_os("VICTORY_PLAY_DEFAULTS").is_none_or(|v| v != "0") {
+            play::apply_defaults();
+        }
         if !matches!(cli.command, Command::Warm { these: Some(_), .. }) {
             play::clear_stale_shaders(named_cache);
         }
