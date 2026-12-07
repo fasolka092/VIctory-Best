@@ -83,6 +83,8 @@ pub fn run(
     );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     larp_hle::modules::files::mount_at('G', title_dir);
+    // The console's package is read-only; here it is the user's own copy.
+    larp_hle::modules::files::protect(title_dir);
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
