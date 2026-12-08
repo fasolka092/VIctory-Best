@@ -25,6 +25,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+mod awake;
 mod haptics;
 mod taps;
 mod playstation;
@@ -263,6 +264,7 @@ impl PadActivity {
     fn observe(&self, slot: usize, pad: &PadState, now: u64) {
         if pad.pressed() {
             self.0[slot].store(now.saturating_add(300_000), Ordering::Relaxed);
+            awake::pad_pressed(now);
         }
     }
 
