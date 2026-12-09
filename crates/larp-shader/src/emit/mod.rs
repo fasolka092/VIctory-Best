@@ -195,6 +195,8 @@ pub fn loop_report() -> bool {
 ///   calls into wide loads.
 ///   256 eliminates or narrows provably redundant `v_mul_legacy_f32`
 ///   zero-guards.
+///   512 loop-invariant instructions computed once, before their loop
+///   (`511`: every pass but that one).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
