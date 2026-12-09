@@ -45,6 +45,7 @@ own buffer and stream functions instead of watching memory pages and comparing c
 |---|---|---|
 | 🟩 | **The game's folder is read-only to the title** | the title could write into your copy of the game; its saves, caches and logs go to `data\` and `cache\` as before. The log says `the package folder is read-only to the title` at the start |
 | 🟩 | **A ray-traced structure larger than the range the title gave it is built anyway** | the title updates a compacted structure in a range of the compacted size; once the layer's record of it had ended, each update became a full build larger than that range and was refused, at every update, for as long as the title kept it: an object with no ray-traced shadow or reflection (seen once in a 6-hour session; 4.6 MB against 3.1 MB). It is now built in a buffer of the layer's, under the same name, as LarpCity builds the structures of streamed resources. `LARP_RT_ASIDE=1` sends every structure that way, as a test |
+| 🟩 | **Less card time per frame: four of LarpCity's open shader pull requests merged, and native 16-bit math on by default with an NVIDIA card** | the card is held up by the translated programs rather than by its clock or power (at ~11,000 draws a frame it reports 100 % busy at 2.8 GHz while drawing ~165 W of its 300 W). Merged from [larpcity/larp](https://github.com/larpcity/larp) pull requests, each by its author: [#3600](https://github.com/larpcity/larp/pull/3600) (subbon: the console's 16-bit float adds, subtracts and multiplies as native SM 6.2 `half` instead of widened to 32 bits and back; `LARP_FP16_FULL`, here on by default with an NVIDIA card, `0` turns it off), [#3458](https://github.com/larpcity/larp/pull/3458) (egemego: constant views read through root SRVs in one hop), [#1511](https://github.com/larpcity/larp/pull/1511) (yarraklar: needless zero-guards of the console's legacy multiplies dropped where analysis proves them so) and [#1509](https://github.com/larpcity/larp/pull/1509) (yarraklar: neighbouring 4-byte buffer reads joined into wide ones). The same scene, the same save: **8 % less card time a frame** (26.7 to 24.5 ms), the picture alike |
 | 🟩 | **A pad's presses keep the display awake** | Windows counts keyboard and mouse input as activity, but not a pad's (XInput, SDL, a DualSense over HID): on a pad alone the power plan turned the display off in the middle of play, about every 40 minutes in a 3-hour session (display timeout 15 minutes), while the game kept running; Alt+Tab brought the picture back. A pad pressed now resets the idle timers, at most every 10 s, as input does on the console. A pad left alone still lets the display time out |
 
 ## Download and play
@@ -64,9 +65,8 @@ Each [release](../../releases) has two zips, laid out exactly as LarpCity's:
    in the F10 menu.
 
 Coming from LarpCity: extract the UPDATE zip over your install (into the folder that *contains* `Larp\`), and keep
-your `cache\`. Our changes do not touch the shader translator. Coming from LarpCity `v1.2.x` (or VIctory-Best
-`v2026.12.08-best`), the first start translates the shaders once more: `v1.3.0` changed the cache's keys (about
-16 minutes on a Ryzen 7 9800X3D); later updates translate only the shaders they change.
+your `cache\`. The merged shader pull requests change the translation, so the first start translates every shader
+once more (about 17 minutes on a Ryzen 7 9800X3D); later updates translate only the shaders they change.
 
 ## Measured
 
@@ -79,6 +79,7 @@ v1.0.2.1 of the title, Series X profile, output 2560x1440.
 | A 4-hour session, DLSS Performance, ray tracing on, 2026-12-07 | 30.0 fps, 99th percentile 34.9 ms, process ~10.8 GB, card ~9.3 GB |
 | LarpCity `main` past `v1.3.0` with the changes above, the same settings, 7 minutes in the world, 2026-12-09 | 29.8 fps, 99th percentile 33.8 ms; in the heaviest scene (~11,000 draws a frame) the card 100 % busy and 25-28 fps |
 | Every ray-traced structure built in the layer's buffers (`LARP_RT_ASIDE=1`) against a normal run, 150 s in the world each, 2026-12-09 | 29.8 against 29.7 fps, 99th percentile 33.8 ms in both, no device error, lighting and shadows alike |
+| The four shader pull requests and native 16-bit math against without them, the same house scene from the same save, `LARP_CARD_TIMES`, 21 pairs of 5-second windows, 2026-12-09 | **24.5 against 26.7 ms of card time a frame (-8 %)**; without the timing switch 30.0 fps, 99th percentile 33.7 ms, no error. The first start after the update translates every shader again (about 17 minutes) |
 | Native 1440p (DLSS at 1.0 = DLAA), frame generation 2x, 80 minutes, 2026-12-07 | 28.9 fps rendered: the card is ~97 % busy, so it is the limit here; 99th percentile 35.8 ms; card 12.7 GB |
 
 ## Known issues
@@ -88,9 +89,12 @@ v1.0.2.1 of the title, Series X profile, output 2560x1440.
   creation (128 MiB heaps are made in 3-7 ms on this PC); not yet explained (LarpCity's
   [#3285](https://github.com/larpcity/larp/issues/3285) and [#3981](https://github.com/larpcity/larp/issues/3981)
   trace such stops to page-file reads).
-- **Heavy scenes drop to 25-28 fps**: at ~11,000 draws a frame the card reports 100 % busy, yet it stays at about
-  50-55 °C, cooler than in native PC games: it looks bound by how the work is fed to it rather than by its power
-  (not measured yet).
+- **Heavy scenes drop to 25-28 fps**: at ~11,000 draws a frame the card reports 100 % busy at its full 2.8 GHz,
+  yet draws ~165 W of its 300 W and stays at about 50-55 °C. Its units are idle much of the time: the translated
+  programs wait on memory and on the title's barriers between small dispatches (LarpCity's
+  [#2975](https://github.com/larpcity/larp/issues/2975) has GPU counters: SMs issuing 12-18 % of the time). The
+  shader changes above take 8 % off; the rest is translator work. The title's own async compute does not help on
+  NVIDIA (`LARP_SUBRENDER_WORKERS=5` keeps it, measured slower in [#2975](https://github.com/larpcity/larp/issues/2975)).
 - Everything listed in LarpCity's own known issues ([docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md)).
 
 ## Building from source

@@ -668,6 +668,7 @@ mod tests {
             root_srvs: Vec::new(),
             root_uavs: vec![0],
             root_indexed_views: Vec::new(),
+            direct_constants: Vec::new(),
             half_views: Vec::new(),
             half_accesses: 0,
             lds_meetings: [0; 2],
