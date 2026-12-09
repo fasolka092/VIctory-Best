@@ -16,8 +16,8 @@
 
 VIctory-Best runs an Xbox Series title natively on Windows from files **you** supply. **Since 2026-12-08 it is
 based on [LarpCity `larp`](https://github.com/larpcity/larp)** (GPL-3.0-or-later; itself a modified
-[VIctory](https://github.com/Marvisak/VIctory) by way of CNF's `larp`): its `main` at `4cca837`, eight reviewed
-fixes past its `v1.2.6-rc.2`, plus the changes below, tested on an RTX 50-series card with the Series X profile.
+[VIctory](https://github.com/Marvisak/VIctory) by way of CNF's `larp`): its `main` at `fa933920` (2026-12-09),
+past its `v1.3.0`, plus the changes below, tested on an RTX 50-series card with the Series X profile.
 
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
 > title. This project is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA, nor
@@ -44,6 +44,7 @@ own buffer and stream functions instead of watching memory pages and comparing c
 | | Change | Why |
 |---|---|---|
 | 🟩 | **The game's folder is read-only to the title** | the title could write into your copy of the game; its saves, caches and logs go to `data\` and `cache\` as before. The log says `the package folder is read-only to the title` at the start |
+| 🟩 | **A ray-traced structure larger than the range the title gave it is built anyway** | the title updates a compacted structure in a range of the compacted size; once the layer's record of it had ended, each update became a full build larger than that range and was refused, at every update, for as long as the title kept it: an object with no ray-traced shadow or reflection (seen once in a 6-hour session; 4.6 MB against 3.1 MB). It is now built in a buffer of the layer's, under the same name, as LarpCity builds the structures of streamed resources. `LARP_RT_ASIDE=1` sends every structure that way, as a test |
 | 🟩 | **A pad's presses keep the display awake** | Windows counts keyboard and mouse input as activity, but not a pad's (XInput, SDL, a DualSense over HID): on a pad alone the power plan turned the display off in the middle of play, about every 40 minutes in a 3-hour session (display timeout 15 minutes), while the game kept running; Alt+Tab brought the picture back. A pad pressed now resets the idle timers, at most every 10 s, as input does on the console. A pad left alone still lets the display time out |
 
 ## Download and play
@@ -63,9 +64,9 @@ Each [release](../../releases) has two zips, laid out exactly as LarpCity's:
    in the F10 menu.
 
 Coming from LarpCity: extract the UPDATE zip over your install (into the folder that *contains* `Larp\`), and keep
-your `cache\`. Our two changes do not touch the shader translator, but LarpCity's fixes after `v1.2.6-rc.2` (the
-shadow edges and the reflections' squares) do: coming from `v1.2.6-rc.2` or older, the first start translates the
-shaders once more.
+your `cache\`. Our changes do not touch the shader translator. Coming from LarpCity `v1.2.x` (or VIctory-Best
+`v2026.12.08-best`), the first start translates the shaders once more: `v1.3.0` changed the cache's keys (about
+16 minutes on a Ryzen 7 9800X3D); later updates translate only the shaders they change.
 
 ## Measured
 
@@ -76,15 +77,20 @@ v1.0.2.1 of the title, Series X profile, output 2560x1440.
 |---|---|
 | A 6-hour session, DLSS at 0.75 (render 1920x1088), DLSS frame generation 2x, 2026-12-08 | 29.8 fps rendered (30 cap), ~60 shown; the 99th percentile frame 33.8 ms in half of the 5-second windows; card 11.1 GB, process 6-13 GB |
 | A 4-hour session, DLSS Performance, ray tracing on, 2026-12-07 | 30.0 fps, 99th percentile 34.9 ms, process ~10.8 GB, card ~9.3 GB |
+| LarpCity `main` past `v1.3.0` with the changes above, the same settings, 7 minutes in the world, 2026-12-09 | 29.8 fps, 99th percentile 33.8 ms; in the heaviest scene (~11,000 draws a frame) the card 100 % busy and 25-28 fps |
+| Every ray-traced structure built in the layer's buffers (`LARP_RT_ASIDE=1`) against a normal run, 150 s in the world each, 2026-12-09 | 29.8 against 29.7 fps, 99th percentile 33.8 ms in both, no device error, lighting and shadows alike |
 | Native 1440p (DLSS at 1.0 = DLAA), frame generation 2x, 80 minutes, 2026-12-07 | 28.9 fps rendered: the card is ~97 % busy, so it is the limit here; 99th percentile 35.8 ms; card 12.7 GB |
 
 ## Known issues
 
 - **Short stops at scene changes**: about once every 4 minutes a frame of 100-400 ms (rarely up to 1.8 s), at camera
   cuts and when a new area streams in (the draws a frame jump from ~3,000 to ~11,000). Not the layer's heap
-  creation (128 MiB heaps are made in 3-7 ms on this PC); not yet explained.
-- **One ray-traced structure refused** once in 6 hours: its host size (4.6 MB) is larger than the range the title gave
-  it (3.1 MB), so that one object casts no ray-traced shadow or reflection for as long as it is refused.
+  creation (128 MiB heaps are made in 3-7 ms on this PC); not yet explained (LarpCity's
+  [#3285](https://github.com/larpcity/larp/issues/3285) and [#3981](https://github.com/larpcity/larp/issues/3981)
+  trace such stops to page-file reads).
+- **Heavy scenes drop to 25-28 fps**: at ~11,000 draws a frame the card reports 100 % busy, yet it stays at about
+  50-55 °C, cooler than in native PC games: it looks bound by how the work is fed to it rather than by its power
+  (not measured yet).
 - Everything listed in LarpCity's own known issues ([docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md)).
 
 ## Building from source
@@ -99,6 +105,6 @@ runtime files a source build's `larp.exe` needs beside it.
 
 ## Credits and license
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). All the work below the two changes above is LarpCity's and its
+GPL-3.0-or-later, see [LICENSE](LICENSE). All the work below the changes above is LarpCity's and its
 contributors', CNF's `larp`, VIctory's by Marvisak and contributors, and the others credited in
 [docs/README-larpcity.md](docs/README-larpcity.md#credits-contributors--license).
