@@ -32,9 +32,11 @@
 //! given its card address ([`block`]); the title's own allocator hands out ranges of the
 //! arena's block as offsets from that address. So a structure the title allocates is named
 //! by its card address: a build's or a copy's destination is used as it is, inside the block
-//! it lies in, and an update is in place. A build or copy is refused, and counted, when the host's size is
-//! larger than the range the title gave it (the arena's size entry for a range it handed out,
-//! the block's size for a block) or when the address is in no such range ([`range_at`]). The
+//! it lies in, and an update is in place. A build or copy whose host size is larger than the
+//! range the title gave it (the arena's size entry for a range it handed out, the block's size
+//! for a block) is made in a range of a slab of the layer's instead, as a prebuilt structure is,
+//! and still named by its destination ([`Place::Aside`], counted); one whose address is in no
+//! such range is refused, and counted ([`range_at`]). The
 //! title's free (`xmem_free_bvh`, [`freed`]) of an arena range ends the layer's record of the
 //! structure there and lets the arena have it back; of a block, releases the buffer once the
 //! submissions in flight have run, and every record in it ends. The title's order (the fills
@@ -671,8 +673,9 @@ const C_SLABS_MADE: usize = 39;
 const C_SLABS_RELEASED: usize = 40;
 /// The title's structure memory ([`block`], [`freed`]): blocks made as host buffers,
 /// released at the title's free, made by the title's own function (no buffer could be made);
-/// builds and copies refused because the host's size is larger than the range the title gave
-/// them, and because their address is in no range the title handed out of a block of ours;
+/// builds refused because the host's size is larger than the span taken for them in a reserved
+/// block (the update decided at the call turned a full build), and builds and copies refused
+/// because their address is in no range the title handed out of a block of ours;
 /// frees of an address that is neither a range the arena handed out nor a block; buffers kept
 /// aside for meeting streamed memory's range.
 const C_BLOCKS_MADE: usize = 41;
@@ -699,7 +702,10 @@ const C_REFUSED: usize = 53;
 /// ([`window_opened`]; a total, not a count since the last report).
 static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
 const C_PREBUILD_ZERO: usize = C_REFUSED + Refusal::ALL.len();
-static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64::new(0) }; C_PREBUILD_ZERO + Refusal::ALL.len()];
+/// Builds and copies made aside ([`Place::Aside`]): larger than the range the title gave them
+/// (or every one, with `LARP_RT_ASIDE=1`).
+const C_ASIDE_BUILT: usize = C_PREBUILD_ZERO + Refusal::ALL.len();
+static C: [AtomicU64; C_ASIDE_BUILT + 1] = [const { AtomicU64::new(0) }; C_ASIDE_BUILT + 1];
 
 /// Per program of the site table (`larp_shader::emit::sites::program`): its structure
 /// views bound to a host top level, to the empty one, its dispatches dropped before the host
@@ -1610,14 +1616,35 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
 }
 
+/// Where [`placed`] puts a build or copy of the title's.
+enum Place {
+    /// At its destination, in its block's buffer, with the span of its bytes in a reserved block.
+    Block(ID3D12Resource, Option<Arc<Span>>),
+    /// In a range of a buffer of the layer's ([`Lease`]), still named by its destination: the
+    /// host's size is larger than the range the title gave it.
+    Aside,
+}
+
+/// `LARP_RT_ASIDE=1`, a test: every build and copy into the title's structure memory is
+/// [`Place::Aside`], as one larger than its range is, so that path runs all the time.
+fn aside_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_RT_ASIDE").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// Where a build or copy of the title's at `dest` goes: its block's buffer, when the host's
 /// size `need` fits the range the title gave it ([`range_at`]), with the span of its `need`
 /// bytes in a reserved block: taken here, so that they are mapped before the list that writes
 /// them runs (a chunk is mapped before the first build into it: mapping a tile into an
-/// acceleration structure invalidates its contents). Else refused, counted, and the record at
-/// `dest` ends (the title's structure there is not built); refused too where no heap memory can
-/// be had for the span (counted by `crate::sparse`). `what`: the kind of call, for the line.
-fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, Option<Arc<Span>>)> {
+/// acceleration structure invalidates its contents). A larger one goes aside
+/// ([`Place::Aside`], counted): the title updates a compacted structure in a range of the
+/// compacted size, so an update the layer has to make a full build (its record ended) needs
+/// more than the range, and was refused at every update for as long as the title kept the
+/// structure: an object with no ray-traced shadow or reflection. Refused, counted, and the
+/// record at `dest` ended (the title's structure there is not built) in no range of the
+/// title's, or where no heap memory can be had for the span (counted by `crate::sparse`).
+/// `what`: the kind of call, for the line.
+fn placed(dest: u64, need: u64, what: &'static str) -> Option<Place> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
@@ -1627,23 +1654,38 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
     };
     match range_at(dest) {
         None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
-        Some((_, range, _)) if need > range => {
-            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
-                tracing::warn!(
-                    at = format_args!("{dest:#x}"),
-                    host = need,
-                    range,
-                    what,
-                    "host ray tracing: a structure's host size is larger than the range the title gave it; refused \
-                     (the first 8 are said)"
-                );
+        Some((_, range, _)) if need > range || aside_all() => {
+            C[C_ASIDE_BUILT].fetch_add(1, Ordering::Relaxed);
+            if need <= range {
+                static TEST: std::sync::Once = std::sync::Once::new();
+                TEST.call_once(|| {
+                    tracing::info!(
+                        at = format_args!("{dest:#x}"),
+                        host = need,
+                        range,
+                        what,
+                        "host ray tracing: LARP_RT_ASIDE=1, structures made in buffers of the layer's (a test); \
+                         the first one"
+                    );
+                });
+            } else {
+                static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                    tracing::info!(
+                        at = format_args!("{dest:#x}"),
+                        host = need,
+                        range,
+                        what,
+                        "host ray tracing: a structure's host size is larger than the range the title gave it; made \
+                         in a buffer of the layer's, named by its destination (the first 8 are said)"
+                    );
+                }
             }
-            refuse(Some(C_LARGER))
+            Some(Place::Aside)
         }
-        Some((block, _, None)) => Some((block, None)),
+        Some((block, _, None)) => Some(Place::Block(block, None)),
         Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
-            Some(span) => Some((block, Some(Arc::new(span)))),
+            Some(span) => Some(Place::Block(block, Some(Arc::new(span)))),
             None => refuse(None),
         },
     }
@@ -2033,7 +2075,8 @@ struct Job {
     /// The host's sizes of the structure, built in full ([`size_job`]).
     info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
     /// A build's: the [`Block`] its destination lies in ([`placed`]). `None` for a rehydrate's
-    /// (a prebuilt structure, in a [`Slab`]).
+    /// (a prebuilt structure, in a [`Slab`]) and for one larger than its range ([`Place::Aside`],
+    /// in a slab too, with the layer's scratch).
     block: Option<ID3D12Resource>,
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
@@ -2089,11 +2132,18 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some((block, span)) = placed(dest, need, what) else { continue };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
-            job.block = Some(block);
-            job.span = span.map(|s| (s, need));
-            job.scratch = Some(scratch);
+            match placed(dest, need, what) {
+                Some(Place::Block(block, span)) => {
+                    let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
+                    job.block = Some(block);
+                    job.span = span.map(|s| (s, need));
+                    job.scratch = Some(scratch);
+                }
+                // Built in a range of a slab, as a rehydrate is ([`record_jobs`]), with the layer's
+                // scratch: an update made a full build needs more than the title gave it.
+                Some(Place::Aside) => {}
+                None => continue,
+            }
             jobs.push(job);
         }
     }
@@ -2253,10 +2303,20 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         map().as_mut().and_then(|m| gone(m, dest));
         return;
     };
-    // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
-        return;
-    };
+    // At the destination, in its block, when it fits the range the title gave it; else in a
+    // range of a slab, named by the destination.
+    let (resource, gpu, span, lease) =
+        match placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) {
+            Some(Place::Block(block, span)) => (block, dest, span, None),
+            Some(Place::Aside) => match Lease::take(size) {
+                Some(l) => (l.resource.clone(), l.gpu, None, Some(Arc::new(l))),
+                None => {
+                    map().as_mut().and_then(|m| gone(m, dest));
+                    return;
+                }
+            },
+            None => return,
+        };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -2285,7 +2345,6 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        let (resource, gpu) = (block, dest);
         // The copy's positions: the destination's own range again where it holds them, else a
         // new one.
         let fits = |s: &Structure| s.range.as_ref().zip(from_range.as_ref()).is_some_and(|(d, f)| d.len >= f.len);
@@ -2338,6 +2397,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
+        // (a range of a slab: not handed out again before this list has run)
+        if let Some(lease) = &lease {
+            l.hold(Box::new(lease.clone()));
+        }
         put(
             m,
             dest,
@@ -2345,7 +2408,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 resource,
                 gpu,
                 size,
-                lease: None,
+                lease,
                 span,
                 top,
                 updatable,
@@ -3205,16 +3268,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
                 flags &= !0x20;
             }
-            // SAFETY: a live buffer.
-            let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
-            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
-            let updating = flags & 0x20 != 0;
-            let compactable = flags & ALLOW_COMPACTION != 0;
+            // Where the standing structure lies: an update writes over it, in place.
+            let standing = mapped.as_ref().map(|s| s.4);
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
-            // structure, [`Lease`]): into the mapped one's range where that is one and large
+            // structure, [`Lease`]), or one larger than the range the title gave it
+            // ([`Place::Aside`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
             let placed = match &job.block {
@@ -3234,6 +3295,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
+            // An update of a structure that lies elsewhere (aside before, at its destination
+            // now, or in a new range too small to update in) is a full build.
+            if flags & 0x20 != 0 && standing != Some(gpu) {
+                C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
+                flags &= !0x20;
+            }
+            // SAFETY: a live buffer.
+            let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
+            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
+            let updating = flags & 0x20 != 0;
+            let compactable = flags & ALLOW_COMPACTION != 0;
             // In a reserved block the build writes only bytes its span was taken for at the call
             // ([`built`]): an update the structure there no longer takes is a full build here,
             // larger than the standing structure the span covers, and is refused as a structure
@@ -4986,7 +5058,8 @@ pub(crate) fn report(frames: f64) {
             "  host ray tracing, the title's structure memory (host buffers named by their card address): blocks \
              alive, the arena's {arena} ({:.1} MB), the others' (top levels, cube, quad) {other} ({:.1} MB); per \
              frame: blocks made {:.2}, released {:.2}, made by the title's function for want of a buffer {:.2}; \
-             builds and copies refused: the host's size larger than the range the title gave {:.2} (must be 0), at an \
+             builds and copies made in a range of a slab for the host's size larger than the range the title gave \
+             {:.2}, refused for it {:.2} (must be 0), at an \
              address in no range the title handed out {:.2}; frees of an address neither a range of the arena nor \
              a block {:.2}; structure buffers kept aside for meeting streamed memory's range {:.2}, met it when it \
              was reserved {} (must be 0); the title's failed allocations {}; builds refused for their scratch in \
@@ -4997,6 +5070,7 @@ pub(crate) fn report(frames: f64) {
             per(C_BLOCKS_MADE),
             per(C_BLOCKS_RELEASED),
             per(C_BLOCKS_TITLE),
+            per(C_ASIDE_BUILT),
             per(C_LARGER),
             per(C_UNPLACED),
             per(C_FREED_NEITHER),
