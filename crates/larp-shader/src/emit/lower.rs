@@ -2438,9 +2438,32 @@ pub fn native_fp16_enabled() -> bool {
     if let Some(enabled) = TEST_NATIVE_FP16.get() {
         return enabled;
     }
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     HOST_NATIVE_FP16.load(std::sync::atomic::Ordering::Relaxed)
-        && *ASKED.get_or_init(|| std::env::var("LARP_FP16_FULL").is_ok_and(|v| v == "1"))
+        && ASKED.get_or_init(|| fp16_asked(std::env::var("LARP_FP16_FULL").ok().as_deref())).unwrap_or_else(host_nvidia)
+}
+
+/// `LARP_FP16_FULL`: `1` on, `0` off, unset (or another value) the default: on where the host is
+/// NVIDIA, whose cards it was measured on (VIctory-Best: 8 % less card time a frame on an RTX
+/// 5070 Ti, the picture alike), off elsewhere (AMD's wave64 hosts not verified). The console
+/// runs these instructions in 16 bits; the widening to 32 bits and back cost work and registers.
+fn fp16_asked(value: Option<&str>) -> Option<bool> {
+    match value.map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod fp16_asked_tests {
+    #[test]
+    fn one_and_zero_decide_and_anything_else_leaves_the_default() {
+        assert_eq!(super::fp16_asked(Some("1")), Some(true));
+        assert_eq!(super::fp16_asked(Some(" 0 ")), Some(false));
+        assert_eq!(super::fp16_asked(None), None);
+        assert_eq!(super::fp16_asked(Some("yes")), None);
+    }
 }
 
 /// The widest wave the host GPU runs (0: not known – no host-specific forms); see
