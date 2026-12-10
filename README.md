@@ -22,8 +22,9 @@ past its `v1.3.0`, plus the changes below, tested on an RTX 50-series card with 
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
 > title. This project is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA, nor
 > by LarpCity. **This is not an official LarpCity build**: official ones come only from
-> [larpcity/larp releases](https://github.com/larpcity/larp/releases). A build from here shows `LarpCity dev` in the
-> window title and `larp build dev` in its log. Everything else (the `Larp\` folder, `larp.exe`, `settings.ini`, the
+> [larpcity/larp releases](https://github.com/larpcity/larp/releases). The program here is **`best.exe`** (LarpCity's is
+> `larp.exe`); its window title shows `VIctory-Best <version>` and the first line of its log `best build <version>
+> (VIctory-Best build, not an official LarpCity release)`. Everything else (the `Larp\` folder, `settings.ini`, the
 > `LARP_*` switches, F9/F10) is LarpCity's, documented in [docs/README-larpcity.md](docs/README-larpcity.md) and
 > [docs/](docs/).
 
@@ -43,6 +44,7 @@ own buffer and stream functions instead of watching memory pages and comparing c
 
 | | Change | Why |
 |---|---|---|
+| 🟩 | **The program is `best.exe`, its window and log say VIctory-Best** | so that a build from here is not taken for an official LarpCity one (LarpCity asks that other builds be told apart). The `Larp\` folder, `data\`, `cache\` and the `LARP_*` switches stay LarpCity's, so a LarpCity folder updates in place. The NVIDIA driver profile names programs by file name: run `best.exe nv-profile --mb 2048` once (see below) |
 | 🟩 | **The game's folder is read-only to the title** | the title could write into your copy of the game; its saves, caches and logs go to `data\` and `cache\` as before. The log says `the package folder is read-only to the title` at the start |
 | 🟩 | **A ray-traced structure larger than the range the title gave it is built anyway** | the title updates a compacted structure in a range of the compacted size; once the layer's record of it had ended, each update became a full build larger than that range and was refused, at every update, for as long as the title kept it: an object with no ray-traced shadow or reflection (seen once in a 6-hour session; 4.6 MB against 3.1 MB). It is now built in a buffer of the layer's, under the same name, as LarpCity builds the structures of streamed resources. `LARP_RT_ASIDE=1` sends every structure that way, as a test |
 | 🟩 | **Less card time per frame: four of LarpCity's open shader pull requests merged, and native 16-bit math on by default with an NVIDIA card** | the card is held up by the translated programs rather than by its clock or power (at ~11,000 draws a frame it reports 100 % busy at 2.8 GHz while drawing ~165 W of its 300 W). Merged from [larpcity/larp](https://github.com/larpcity/larp) pull requests, each by its author: [#3600](https://github.com/larpcity/larp/pull/3600) (subbon: the console's 16-bit float adds, subtracts and multiplies as native SM 6.2 `half` instead of widened to 32 bits and back; `LARP_FP16_FULL`, here on by default with an NVIDIA card, `0` turns it off), [#3458](https://github.com/larpcity/larp/pull/3458) (egemego: constant views read through root SRVs in one hop), [#1511](https://github.com/larpcity/larp/pull/1511) (yarraklar: needless zero-guards of the console's legacy multiplies dropped where analysis proves them so) and [#1509](https://github.com/larpcity/larp/pull/1509) (yarraklar: neighbouring 4-byte buffer reads joined into wide ones). The same scene, the same save: **8 % less card time a frame** (26.7 to 24.5 ms), the picture alike |
@@ -56,12 +58,14 @@ Each [release](../../releases) has two zips, laid out exactly as LarpCity's:
 
 | File | Use it when |
 |---|---|
-| `VIctory-Best-<version>-windows-nvidia-FULL.zip` | a first install: the whole `Larp\` folder (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\larp.exe`, `bin\shader-replace\`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, the Visual C++ runtime) |
-| `VIctory-Best-<version>-windows-nvidia-UPDATE.zip` | updating a LarpCity or VIctory-Best `Larp\` folder: replaces `bin\larp.exe` and `bin\shader-replace\` only; your `data\` (saves) and `cache\` stay |
+| `VIctory-Best-<version>-windows-nvidia-FULL.zip` | a first install: the whole `Larp\` folder (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\best.exe`, `bin\shader-replace\`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, the Visual C++ runtime) |
+| `VIctory-Best-<version>-windows-nvidia-UPDATE.zip` | updating a LarpCity or VIctory-Best `Larp\` folder: adds `bin\best.exe` and replaces `bin\shader-replace\` and the launch scripts (an old `bin\larp.exe` stays, unused); your `data\` (saves) and `cache\` stay |
 
 1. Extract the FULL zip anywhere outside the game's folder.
 2. Run `configure.cmd` once and pick the game's folder.
-3. Once, from an Administrator PowerShell in `Larp\bin`: `.\larp.exe nv-profile --mb 2048` (the driver's shader heap).
+3. Once, from an Administrator PowerShell in `Larp\bin`: `.\best.exe nv-profile --mb 2048` (the driver's shader heap;
+   also after updating from LarpCity or a VIctory-Best release before `v2026.12.10-best`: the driver's profile names
+   `larp.exe`, not `best.exe`, and without it the card may be lost after the loading screen).
 4. Run `series-x.cmd` (or `series-s.cmd` for 6-12 GB cards). The first start makes every shader and pipeline in the
    title's menu and loading screen; it takes a while once. DLSS, its mode, frame generation and the resolution are
    in the F10 menu.
@@ -109,7 +113,7 @@ cargo build --release --locked -p larp
 
 with the pinned toolchain of `rust-toolchain.toml`. The replacement shaders are compiled by the build into
 `target\shader-replace`; see [docs/README-larpcity.md](docs/README-larpcity.md#building-from-source) for the
-runtime files a source build's `larp.exe` needs beside it.
+runtime files a source build's `best.exe` (`target\release\best.exe`) needs beside it.
 
 ## Credits and license
 
