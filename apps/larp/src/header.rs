@@ -37,6 +37,8 @@ fn flavor(build: &str) -> &'static str {
     let has = |word: &str| name.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word);
     if name == "dev" {
         "a development build, not a release"
+    } else if has("best") {
+        "VIctory-Best build, not an official LarpCity release"
     } else if has("amd") {
         "AMD build"
     } else if has("linux") {
@@ -48,9 +50,9 @@ fn flavor(build: &str) -> &'static str {
     }
 }
 
-/// `larp ...`: the build's name, its release line and its commit.
+/// `best ...`: the build's name, its release line and its commit.
 fn larp_line(build: &str, commit: &str) -> String {
-    format!("larp           build {build} ({}), commit {commit}", flavor(build))
+    format!("best           build {build} ({}), commit {commit}", flavor(build))
 }
 
 /// `exe ...`: the program's size and SHA-256, to compare with a release's
@@ -59,9 +61,9 @@ fn exe_line(exe: Option<(u64, [u8; 32])>) -> String {
     match exe {
         Some((bytes, hash)) => {
             let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-            format!("exe            larp.exe {bytes} bytes, SHA-256 {hex}")
+            format!("exe            best.exe {bytes} bytes, SHA-256 {hex}")
         }
-        None => "exe            larp.exe could not be read for its SHA-256".to_owned(),
+        None => "exe            best.exe could not be read for its SHA-256".to_owned(),
     }
 }
 
@@ -365,6 +367,7 @@ mod tests {
         assert_eq!(flavor("nv-v1.1.9"), "NVIDIA build");
         assert_eq!(flavor("v1.1.8-NVIDIA"), "NVIDIA build");
         assert_eq!(flavor("dev"), "a development build, not a release");
+        assert_eq!(flavor("v2026.12.10-best"), "VIctory-Best build, not an official LarpCity release");
         // No guess where the name does not say: `v1.2.6-rc.2` is not "an NVIDIA build".
         assert_eq!(flavor("v1.2.6-rc.2"), "release line not named by the build");
         // A word inside another is not the word.
@@ -390,8 +393,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "larp           build v1.3.0-amd (AMD build), commit 0123456789ab",
-                "exe            larp.exe 3 bytes, SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "best           build v1.3.0-amd (AMD build), commit 0123456789ab",
+                "exe            best.exe 3 bytes, SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 "os             Windows 10.0 build 26100",
                 "cpu            AMD Ryzen 7 7800X3D 8-Core Processor, 16 logical processors",
                 "memory         32768 MB of RAM; commit limit 40960 MB (RAM and page file)",
@@ -431,8 +434,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "larp           build dev (a development build, not a release), commit unknown",
-                "exe            larp.exe could not be read for its SHA-256",
+                "best           build dev (a development build, not a release), commit unknown",
+                "exe            best.exe could not be read for its SHA-256",
                 "os             version unknown",
                 "cpu            model unknown",
                 "memory         unknown",
