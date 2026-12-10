@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# VIctory-Best: the program is best.exe, so it is not taken for an official
+# LarpCity larp.exe (the package is still `larp`: `cargo build -p larp`).
+[[bin]]
+name = "best"
+path = "src/main.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true
